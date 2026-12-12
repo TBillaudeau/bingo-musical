@@ -1,0 +1,6 @@
+{
+  "name": "BingoBeat",
+  "description": "Application web et PWA de bingo musical multijoueur entre amis propulsée par les extraits audio de l'API publique Deezer.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

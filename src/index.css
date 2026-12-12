@@ -1,0 +1,121 @@
+@import "tailwindcss";
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --font-display: "Fraunces", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+@layer base {
+  html,
+  body {
+    overflow-x: clip;
+    max-width: 100%;
+  }
+
+  html {
+    font-family: var(--font-sans);
+    background-color: #F7F3FB;
+    color: #1A1330;
+    scroll-behavior: smooth;
+  }
+
+  html.dark {
+    background-color: #0D0A1C;
+    color: #FAF7FF;
+    color-scheme: dark;
+  }
+
+  h1, h2, h3, .font-display {
+    font-family: var(--font-display);
+    font-variation-settings: "SOFT" 100;
+  }
+}
+
+/* Nostalgic disco dancefloor ambient atmosphere (60% canvas stays clean & legible) */
+.disco-canvas {
+  background-color: #F7F3FB;
+  background-image:
+    radial-gradient(circle at 12% 8%, rgba(16, 185, 129, 0.13) 0%, transparent 38%),
+    radial-gradient(circle at 88% 12%, rgba(99, 102, 241, 0.15) 0%, transparent 40%),
+    radial-gradient(circle at 50% 96%, rgba(139, 92, 246, 0.1) 0%, transparent 45%),
+    linear-gradient(to right, rgba(99, 102, 241, 0.045) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(99, 102, 241, 0.045) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 44px 44px, 44px 44px;
+}
+
+.dark .disco-canvas {
+  background-color: #0D0A1C;
+  background-image:
+    radial-gradient(circle at 14% 10%, rgba(16, 185, 129, 0.18) 0%, transparent 40%),
+    radial-gradient(circle at 86% 14%, rgba(99, 102, 241, 0.24) 0%, transparent 44%),
+    radial-gradient(circle at 50% 92%, rgba(139, 92, 246, 0.16) 0%, transparent 46%),
+    linear-gradient(to right, rgba(167, 139, 250, 0.06) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(167, 139, 250, 0.06) 1px, transparent 1px);
+  background-size: 100% 100%, 100% 100%, 100% 100%, 44px 44px, 44px 44px;
+}
+
+@media (min-width: 768px) {
+  .disco-canvas,
+  .dark .disco-canvas {
+    background-attachment: fixed;
+  }
+}
+
+/* Tactile retro vinyl-sleeve card elevation */
+.disco-card {
+  background-color: #FFFDFA;
+  border: 1.5px solid rgba(43, 31, 74, 0.12);
+  box-shadow: 0 6px 0 rgba(99, 102, 241, 0.09);
+}
+
+.dark .disco-card {
+  background-color: #17132E;
+  border: 1.5px solid rgba(167, 139, 250, 0.18);
+  box-shadow: 0 6px 0 rgba(5, 3, 14, 0.55);
+}
+
+/* Vintage disco shimmer stripe for headers/tickets */
+.disco-ribbon {
+  background-image: linear-gradient(90deg, #10B981 0%, #34D399 28%, #818CF8 66%, #6366F1 100%);
+}
+
+.pb-safe {
+  padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
+}
+
+@keyframes vinyl-spin {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.animate-vinyl-spin {
+  animation: vinyl-spin 12s linear infinite;
+}
+
+@keyframes star-twinkle {
+  0%, 100% {
+    opacity: 0.55;
+    transform: scale(0.92) rotate(0deg);
+  }
+  50% {
+    opacity: 1;
+    transform: scale(1.08) rotate(12deg);
+  }
+}
+
+.animate-star-twinkle {
+  animation: star-twinkle 3.8s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .animate-vinyl-spin,
+  .animate-star-twinkle {
+    animation: none;
+  }
+}
