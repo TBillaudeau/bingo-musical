@@ -8,12 +8,14 @@ import {
   Loader2,
   Music2,
   Play,
+  Printer,
   Search,
   Shuffle,
   User,
 } from 'lucide-react';
 import type {
   BingoTrack,
+  ClipDurationSec,
   CuratedPreset,
   CustomPlaylist,
   DeezerArtistSummary,
@@ -21,9 +23,14 @@ import type {
   GridSize,
   WinMode,
 } from '../types/bingo.ts';
-import {apiUrl} from '../utils/api.ts';
-import {getRequiredTrackCount} from '../utils/bingoLogic.ts';
-import {loadSavedNickname, saveNickname} from '../utils/storage.ts';
+import {fetchJsonSafe} from '../utils/api.ts';
+import {AVATAR_EMOJIS, getRequiredTrackCount} from '../utils/bingoLogic.ts';
+import {
+  loadSavedAvatarEmoji,
+  loadSavedNickname,
+  saveAvatarEmoji,
+  saveNickname,
+} from '../utils/storage.ts';
 import {CustomGridEditor} from './CustomGridEditor.tsx';
 import {PlayableCover} from './PlayableCover.tsx';
 
@@ -38,6 +45,7 @@ interface CreateGameViewProps {
   socketError: string | null;
   onCreateRoom: (payload: {
     playerName: string;
+    avatarEmoji?: string;
     playlistTitle: string;
     tracks: BingoTrack[];
     gridSize: GridSize;
@@ -47,9 +55,12 @@ interface CreateGameViewProps {
     hostPlays: boolean;
     customCardMode: boolean;
     ambientMode: boolean;
+    clipDurationSec?: ClipDurationSec;
+    autoRevealLastSec?: boolean;
     hostCustomCells?: (BingoTrack | null)[];
   }) => void;
   onOpenPlaylistStudio: () => void;
+  onPrintCards?: (title: string, tracks: BingoTrack[], gridSize: GridSize) => void;
 }
 
 export const CreateGameView: React.FC<CreateGameViewProps> = ({
@@ -63,6 +74,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
   socketError,
   onCreateRoom,
   onOpenPlaylistStudio,
+  onPrintCards,
 }) => {
   const [customCardMode, setCustomCardMode] = useState(initialCustomGridMode);
   const [ambientMode, setAmbientMode] = useState(initialAmbientMode);
@@ -83,9 +95,12 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
 
   // Room settings
   const [playerName, setPlayerName] = useState(() => loadSavedNickname() || '');
+  const [avatarEmoji, setAvatarEmoji] = useState(() => loadSavedAvatarEmoji());
   const [gridSize, setGridSize] = useState<GridSize>(initialCustomGridMode ? 3 : 4);
   const [winMode, setWinMode] = useState<WinMode>('line');
   const [blindMode, setBlindMode] = useState(false);
+  const [autoRevealLastSec, setAutoRevealLastSec] = useState(true);
+  const [clipDurationSec, setClipDurationSec] = useState<ClipDurationSec>(30);
   const [playerAudio, setPlayerAudio] = useState(false);
   const [hostPlays, setHostPlays] = useState(true);
 
@@ -144,9 +159,10 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
     setLoadingTracks(true);
     setFetchError(null);
     try {
-      const res = await fetch(apiUrl(`/api/deezer/preset/${encodeURIComponent(preset.id)}`));
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Erreur Deezer');
+      const {ok, data, error} = await fetchJsonSafe<{tracks?: BingoTrack[]}>(
+        `/api/deezer/preset/${encodeURIComponent(preset.id)}`
+      );
+      if (!ok || !data) throw new Error(error || 'Erreur Deezer');
       setTracks(Array.isArray(data.tracks) ? data.tracks : []);
     } catch (err) {
       setFetchError(err instanceof Error ? err.message : 'Erreur de chargement Deezer.');
@@ -162,9 +178,10 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
     setLoadingTracks(true);
     setFetchError(null);
     try {
-      const res = await fetch(apiUrl(`/api/deezer/playlist/${pl.id}`));
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Erreur Deezer');
+      const {ok, data, error} = await fetchJsonSafe<{tracks?: BingoTrack[]}>(
+        `/api/deezer/playlist/${pl.id}`
+      );
+      if (!ok || !data) throw new Error(error || 'Erreur Deezer');
       setTracks(Array.isArray(data.tracks) ? data.tracks : []);
     } catch (err) {
       setFetchError(err instanceof Error ? err.message : 'Playlist indisponible.');
@@ -180,9 +197,10 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
     setLoadingTracks(true);
     setFetchError(null);
     try {
-      const res = await fetch(apiUrl(`/api/deezer/artist/${artist.id}/top`));
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Erreur Deezer');
+      const {ok, data, error} = await fetchJsonSafe<{tracks?: BingoTrack[]}>(
+        `/api/deezer/artist/${artist.id}/top`
+      );
+      if (!ok || !data) throw new Error(error || 'Erreur Deezer');
       setTracks(Array.isArray(data.tracks) ? data.tracks : []);
     } catch (err) {
       setFetchError(err instanceof Error ? err.message : 'Titres indisponibles.');
@@ -199,13 +217,15 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
     setFetchError(null);
     try {
       const ids = pl.tracks.map((t) => t.id);
-      const res = await fetch(apiUrl('/api/deezer/refresh-tracks'), {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({ids}),
-      });
-      const data = await res.json();
-      if (res.ok && Array.isArray(data.tracks) && data.tracks.length > 0) {
+      const {ok, data} = await fetchJsonSafe<{tracks?: BingoTrack[]}>(
+        '/api/deezer/refresh-tracks',
+        {
+          method: 'POST',
+          headers: {'Content-Type': 'application/json'},
+          body: JSON.stringify({ids}),
+        }
+      );
+      if (ok && data && Array.isArray(data.tracks) && data.tracks.length > 0) {
         setTracks(data.tracks);
       } else {
         setTracks(pl.tracks);
@@ -238,36 +258,58 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
     }
   }, [initialPresetId, initialCustomPlaylistId, presets.length]);
 
-  const handleSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
+  useEffect(() => {
+    if (sourceTab !== 'search') return;
     const q = searchQuery.trim();
-    if (!q) return;
+    if (q.length < 2) {
+      setSearchPlaylists([]);
+      setSearchArtists([]);
+      setSearching(false);
+      return;
+    }
+
+    const controller = new AbortController();
     setSearching(true);
     setFetchError(null);
-    try {
-      const res = await fetch(
-        apiUrl(`/api/deezer/search?type=${searchMode}&q=${encodeURIComponent(q)}`)
-      );
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Recherche impossible.');
-      if (searchMode === 'playlist') {
-        setSearchPlaylists(Array.isArray(data.playlists) ? data.playlists : []);
-      } else {
-        setSearchArtists(Array.isArray(data.artists) ? data.artists : []);
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const {ok, data, error} = await fetchJsonSafe<{
+          playlists?: DeezerPlaylistSummary[];
+          artists?: DeezerArtistSummary[];
+        }>(`/api/deezer/search?type=${searchMode}&q=${encodeURIComponent(q)}`, {
+          signal: controller.signal,
+        });
+        if (!ok || !data) throw new Error(error || 'Recherche impossible.');
+        if (searchMode === 'playlist') {
+          setSearchPlaylists(Array.isArray(data.playlists) ? data.playlists : []);
+        } else {
+          setSearchArtists(Array.isArray(data.artists) ? data.artists : []);
+        }
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        setFetchError(err instanceof Error ? err.message : 'Erreur de recherche.');
+      } finally {
+        if (!controller.signal.aborted) {
+          setSearching(false);
+        }
       }
-    } catch (err) {
-      setFetchError(err instanceof Error ? err.message : 'Erreur de recherche.');
-    } finally {
-      setSearching(false);
-    }
-  };
+    }, 300);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [searchQuery, searchMode, sourceTab]);
 
   const handleLaunch = (e: React.FormEvent) => {
     e.preventDefault();
     if (!canCreate) return;
     saveNickname(playerName);
+    saveAvatarEmoji(avatarEmoji);
     onCreateRoom({
       playerName: playerName.trim(),
+      avatarEmoji,
       playlistTitle:
         customCardMode && !selectedTitle ? 'Bingo Sur Mesure' : selectedTitle || 'Bingo Musical',
       tracks,
@@ -278,6 +320,8 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
       hostPlays: customCardMode || ambientMode ? true : hostPlays,
       customCardMode,
       ambientMode,
+      clipDurationSec: ambientMode ? 30 : clipDurationSec,
+      autoRevealLastSec: ambientMode ? false : autoRevealLastSec,
       ...(customCardMode ? {hostCustomCells: customCells} : {}),
     });
   };
@@ -295,11 +339,11 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
         </div>
 
         {/* Responsive Mode Switcher: Auto vs Custom Grid Order */}
-        <div className="grid grid-cols-2 md:inline-flex w-full md:w-auto items-center gap-1 p-1 rounded-2xl bg-[#FFFDFA] dark:bg-[#17132E] border border-[#6366F1]/20 dark:border-[#A78BFA]/20 shrink-0">
+        <div className="grid grid-cols-2 md:inline-flex w-full md:w-auto items-center gap-1 p-1 rounded-xl sm:rounded-2xl bg-[#FFFDFA] dark:bg-[#17132E] border border-[#6366F1]/20 dark:border-[#A78BFA]/20 shrink-0">
           <button
             type="button"
             onClick={() => setCustomCardMode(false)}
-            className={`min-h-[42px] min-w-0 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-2 rounded-xl text-[11px] min-[390px]:text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+            className={`min-h-[36px] sm:min-h-[40px] min-w-0 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] min-[390px]:text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
               !customCardMode
                 ? 'bg-[#059669] text-white'
                 : 'text-[#5B606E] dark:text-[#9CA3AF] hover:text-[#111318] dark:hover:text-[#F5F4F0]'
@@ -311,7 +355,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
           <button
             type="button"
             onClick={() => setCustomCardMode(true)}
-            className={`min-h-[42px] min-w-0 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-2 rounded-xl text-[11px] min-[390px]:text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+            className={`min-h-[36px] sm:min-h-[40px] min-w-0 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] min-[390px]:text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
               customCardMode
                 ? 'bg-[#6366F1] text-white'
                 : 'text-[#5B606E] dark:text-[#9CA3AF] hover:text-[#111318] dark:hover:text-[#F5F4F0]'
@@ -352,7 +396,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                       key={size}
                       type="button"
                       onClick={() => setGridSize(size)}
-                      className={`min-h-[44px] rounded-xl border font-mono text-xs font-bold transition-colors cursor-pointer ${
+                      className={`min-h-[38px] sm:min-h-[42px] rounded-xl border font-mono text-xs font-bold transition-colors cursor-pointer ${
                         gridSize === size
                           ? 'bg-[#059669] text-white border-[#059669]'
                           : 'bg-[#F4F5F7] dark:bg-[#101218] text-[#5B606E] dark:text-[#9CA3AF] border-black/10 dark:border-white/10 hover:text-[#111318] dark:hover:text-[#F5F4F0]'
@@ -378,7 +422,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                       key={mode}
                       type="button"
                       onClick={() => setWinMode(mode)}
-                      className={`min-h-[44px] px-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                      className={`min-h-[38px] sm:min-h-[42px] px-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
                         winMode === mode
                           ? 'bg-[#059669] text-white border-[#059669]'
                           : 'bg-[#F4F5F7] dark:bg-[#101218] text-[#5B606E] dark:text-[#9CA3AF] border-black/10 dark:border-white/10 hover:text-[#111318] dark:hover:text-[#F5F4F0]'
@@ -515,11 +559,11 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
           {/* Left: Music Source Picker */}
           <div className="lg:col-span-7 space-y-5 min-w-0">
             {/* Responsive 3-tab source bar (fits cleanly on 320px–390px screens) */}
-            <div className="grid grid-cols-3 sm:inline-flex w-full sm:w-auto items-center gap-1 p-1 rounded-2xl bg-[#FFFDFA] dark:bg-[#17132E] border border-[#6366F1]/20 dark:border-[#A78BFA]/20">
+            <div className="grid grid-cols-3 sm:inline-flex w-full sm:w-auto items-center gap-1 p-1 rounded-xl sm:rounded-2xl bg-[#FFFDFA] dark:bg-[#17132E] border border-[#6366F1]/20 dark:border-[#A78BFA]/20">
               <button
                 type="button"
                 onClick={() => setSourceTab('presets')}
-                className={`min-h-[40px] min-w-0 px-1.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-sm font-semibold transition-colors text-center truncate cursor-pointer ${
+                className={`min-h-[34px] sm:min-h-[38px] min-w-0 px-1.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] sm:text-sm font-semibold transition-colors text-center truncate cursor-pointer ${
                   sourceTab === 'presets'
                     ? 'bg-[#059669] text-white'
                     : 'text-[#5B606E] dark:text-[#9CA3AF] hover:text-[#111318] dark:hover:text-[#F5F4F0]'
@@ -530,7 +574,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSourceTab('search')}
-                className={`min-h-[40px] min-w-0 px-1.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-sm font-semibold transition-colors text-center truncate cursor-pointer ${
+                className={`min-h-[34px] sm:min-h-[38px] min-w-0 px-1.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] sm:text-sm font-semibold transition-colors text-center truncate cursor-pointer ${
                   sourceTab === 'search'
                     ? 'bg-[#059669] text-white'
                     : 'text-[#5B606E] dark:text-[#9CA3AF] hover:text-[#111318] dark:hover:text-[#F5F4F0]'
@@ -541,7 +585,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
               <button
                 type="button"
                 onClick={() => setSourceTab('custom')}
-                className={`min-h-[40px] min-w-0 px-1.5 sm:px-3.5 py-2 rounded-xl text-[11px] sm:text-sm font-semibold transition-colors text-center truncate cursor-pointer ${
+                className={`min-h-[34px] sm:min-h-[38px] min-w-0 px-1.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] sm:text-sm font-semibold transition-colors text-center truncate cursor-pointer ${
                   sourceTab === 'custom'
                     ? 'bg-[#059669] text-white'
                     : 'text-[#5B606E] dark:text-[#9CA3AF] hover:text-[#111318] dark:hover:text-[#F5F4F0]'
@@ -584,7 +628,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
 
             {sourceTab === 'search' && (
               <div className="space-y-4">
-                <form onSubmit={handleSearch} className="flex flex-col sm:flex-row gap-2.5">
+                <div className="flex flex-col sm:flex-row gap-2.5">
                   <div className="grid grid-cols-2 sm:flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#171920] border border-black/10 dark:border-white/10 shrink-0">
                     <button
                       type="button"
@@ -611,7 +655,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                   </div>
 
                   <div className="relative flex-1">
-                    <Search className="w-4 h-4 text-[#6B7280] dark:text-[#9CA3AF] absolute left-3.5 top-1/2 -translate-y-1/2" />
+                    <Search className="w-4 h-4 text-[#6B7280] dark:text-[#9CA3AF] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="text"
                       value={searchQuery}
@@ -621,18 +665,13 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                           ? 'Rechercher une playlist…'
                           : 'Rechercher un artiste…'
                       }
-                      className="w-full min-h-[46px] pl-10 pr-4 rounded-xl bg-white dark:bg-[#171920] border border-black/10 dark:border-white/10 text-sm text-[#111318] dark:text-[#F5F4F0] placeholder:text-[#6B7280] focus:outline-none focus:border-[#10B981]"
+                      className="w-full min-h-[46px] pl-10 pr-10 rounded-xl bg-white dark:bg-[#171920] border border-black/10 dark:border-white/10 text-sm text-[#111318] dark:text-[#F5F4F0] placeholder:text-[#6B7280] focus:outline-none focus:border-[#10B981]"
                     />
+                    {searching && (
+                      <Loader2 className="w-4 h-4 text-[#10B981] animate-spin absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    )}
                   </div>
-
-                  <button
-                    type="submit"
-                    disabled={searching || !searchQuery.trim()}
-                    className="min-h-[46px] px-5 rounded-xl bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    {searching ? 'Recherche…' : 'Chercher'}
-                  </button>
-                </form>
+                </div>
 
                 {searchMode === 'playlist' && searchPlaylists.length > 0 && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[360px] overflow-y-auto pr-1">
@@ -653,6 +692,8 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                             <img
                               src={pl.picture}
                               alt=""
+                              loading="lazy"
+                              decoding="async"
                               referrerPolicy="no-referrer"
                               className="h-12 w-12 rounded-xl object-cover shrink-0 bg-[#ECEEF2] dark:bg-[#232733]"
                             />
@@ -694,6 +735,8 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                             <img
                               src={artist.picture}
                               alt=""
+                              loading="lazy"
+                              decoding="async"
                               referrerPolicy="no-referrer"
                               className="h-12 w-12 rounded-full object-cover shrink-0 bg-[#ECEEF2] dark:bg-[#232733]"
                             />
@@ -783,17 +826,31 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                     {selectedTitle || 'Aucune sélection'}
                   </h2>
                 </div>
-                {loadingTracks ? (
-                  <Loader2 className="w-5 h-5 text-[#10B981] animate-spin shrink-0" />
-                ) : (
-                  <span
-                    className={`font-mono text-xs font-semibold tabular-nums shrink-0 ${
-                      tracks.length >= minNeeded ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'
-                    }`}
-                  >
-                    {tracks.length} titres
-                  </span>
-                )}
+                <div className="flex items-center gap-2 shrink-0">
+                  {onPrintCards && tracks.length >= minNeeded && !loadingTracks && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onPrintCards(selectedTitle || 'Bingo Musical', tracks, gridSize)
+                      }
+                      className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#F4F5F7] dark:bg-[#1E212B] hover:bg-[#E7E9EE] dark:hover:bg-[#282C38] border border-black/10 dark:border-white/10 text-xs font-semibold text-[#111318] dark:text-[#F5F4F0] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5 text-[#6366F1]" />
+                      Imprimer
+                    </button>
+                  )}
+                  {loadingTracks ? (
+                    <Loader2 className="w-5 h-5 text-[#10B981] animate-spin shrink-0" />
+                  ) : (
+                    <span
+                      className={`font-mono text-xs font-semibold tabular-nums shrink-0 ${
+                        tracks.length >= minNeeded ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'
+                      }`}
+                    >
+                      {tracks.length} titres
+                    </span>
+                  )}
+                </div>
               </div>
 
               {fetchError && <p className="mt-3 text-xs text-red-600 dark:text-red-400">{fetchError}</p>}
@@ -845,7 +902,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
 
             <div className="space-y-1.5">
               <label htmlFor="host-name" className="block text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">
-                Pseudo
+                Pseudo & avatar
               </label>
               <input
                 id="host-name"
@@ -855,8 +912,26 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                 value={playerName}
                 onChange={(e) => setPlayerName(e.target.value)}
                 placeholder="Votre pseudo"
-                className="w-full min-h-[46px] px-4 rounded-xl bg-[#F4F5F7] dark:bg-[#101218] border border-black/10 dark:border-white/10 text-sm text-[#111318] dark:text-[#F5F4F0] placeholder:text-[#6B7280] focus:outline-none focus:border-[#10B981]"
+                className="w-full min-h-[44px] px-4 rounded-xl bg-[#F4F5F7] dark:bg-[#101218] border border-black/10 dark:border-white/10 text-sm text-[#111318] dark:text-[#F5F4F0] placeholder:text-[#6B7280] focus:outline-none focus:border-[#10B981]"
               />
+              <div className="grid grid-cols-6 gap-1 pt-1">
+                {AVATAR_EMOJIS.map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => setAvatarEmoji(emoji)}
+                    aria-label={`Choisir l'avatar ${emoji}`}
+                    aria-pressed={avatarEmoji === emoji}
+                    className={`h-9 rounded-lg text-base flex items-center justify-center border transition-all cursor-pointer ${
+                      avatarEmoji === emoji
+                        ? 'bg-emerald-50 dark:bg-emerald-950/50 border-[#10B981] scale-105'
+                        : 'bg-[#F4F5F7] dark:bg-[#101218] border-transparent hover:border-black/15 dark:hover:border-white/15'
+                    }`}
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {/* Playback Mode Toggle */}
@@ -868,7 +943,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setAmbientMode(false)}
-                  className={`min-h-[64px] min-w-0 rounded-xl p-2.5 border-2 text-left transition-colors cursor-pointer ${
+                  className={`min-h-[52px] sm:min-h-[60px] min-w-0 rounded-xl p-2 sm:p-2.5 border sm:border-2 text-left transition-colors cursor-pointer ${
                     !ambientMode
                       ? 'border-[#10B981] bg-emerald-50/70 dark:bg-emerald-950/35 text-[#111318] dark:text-[#F5F4F0]'
                       : 'bg-[#F4F5F7] dark:bg-[#101218] border-transparent text-[#374151] dark:text-[#D1D5DB] hover:border-black/15 dark:hover:border-white/15'
@@ -886,7 +961,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                 <button
                   type="button"
                   onClick={() => setAmbientMode(true)}
-                  className={`min-h-[64px] min-w-0 rounded-xl p-2.5 border-2 text-left transition-colors cursor-pointer ${
+                  className={`min-h-[52px] sm:min-h-[60px] min-w-0 rounded-xl p-2 sm:p-2.5 border sm:border-2 text-left transition-colors cursor-pointer ${
                     ambientMode
                       ? 'border-[#6366F1] bg-indigo-50/80 dark:bg-indigo-950/40 text-[#111318] dark:text-[#F5F4F0]'
                       : 'bg-[#F4F5F7] dark:bg-[#101218] border-transparent text-[#374151] dark:text-[#D1D5DB] hover:border-black/15 dark:hover:border-white/15'
@@ -917,13 +992,13 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                     key={size}
                     type="button"
                     onClick={() => setGridSize(size)}
-                    className={`min-h-[56px] min-w-0 rounded-xl p-2 sm:p-2.5 border-2 text-left transition-colors cursor-pointer ${
+                    className={`min-h-[46px] sm:min-h-[54px] min-w-0 rounded-xl p-1.5 sm:p-2.5 border sm:border-2 text-left transition-colors cursor-pointer ${
                       gridSize === size
                         ? 'bg-[#059669] border-[#059669] text-white'
                         : 'bg-[#F4F5F7] dark:bg-[#101218] border-transparent text-[#374151] dark:text-[#D1D5DB] hover:border-black/20 dark:hover:border-white/20'
                     }`}
                   >
-                    <div className="font-mono text-sm font-bold">{label}</div>
+                    <div className="font-mono text-xs sm:text-sm font-bold">{label}</div>
                     <div className="text-[11px] opacity-85 truncate">{desc}</div>
                   </button>
                 ))}
@@ -944,7 +1019,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                     key={mode}
                     type="button"
                     onClick={() => setWinMode(mode)}
-                    className={`min-h-[44px] min-w-0 px-1.5 sm:px-2 rounded-xl border-2 text-xs font-semibold transition-colors whitespace-nowrap truncate cursor-pointer ${
+                    className={`min-h-[38px] sm:min-h-[42px] min-w-0 px-1.5 sm:px-2 rounded-xl border sm:border-2 text-xs font-semibold transition-colors whitespace-nowrap truncate cursor-pointer ${
                       winMode === mode
                         ? 'bg-[#059669] border-[#059669] text-white'
                         : 'bg-[#F4F5F7] dark:bg-[#101218] border-transparent text-[#374151] dark:text-[#D1D5DB] hover:border-black/20 dark:hover:border-white/20'
@@ -963,6 +1038,28 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
               </div>
             ) : (
               <div className="space-y-3 pt-2 border-t border-black/10 dark:border-white/10">
+                <div className="space-y-1.5">
+                  <span className="block text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">
+                    Durée des extraits
+                  </span>
+                  <div className="grid grid-cols-4 gap-1.5">
+                    {([10, 15, 20, 30] as ClipDurationSec[]).map((sec) => (
+                      <button
+                        key={sec}
+                        type="button"
+                        onClick={() => setClipDurationSec(sec)}
+                        className={`min-h-[34px] rounded-lg border font-mono text-xs font-bold transition-colors cursor-pointer ${
+                          clipDurationSec === sec
+                            ? 'bg-[#059669] border-[#059669] text-white'
+                            : 'bg-[#F4F5F7] dark:bg-[#101218] border-transparent text-[#374151] dark:text-[#D1D5DB] hover:border-black/20 dark:hover:border-white/20'
+                        }`}
+                      >
+                        {sec} s
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
                 <label className="flex items-start justify-between gap-4 cursor-pointer">
                   <div>
                     <p className="text-sm font-semibold text-[#111318] dark:text-[#F5F4F0]">
@@ -979,6 +1076,25 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                     className="mt-0.5 h-5 w-5 accent-[#059669] rounded cursor-pointer shrink-0"
                   />
                 </label>
+
+                {blindMode && (
+                  <label className="flex items-start justify-between gap-4 pl-3 border-l border-[#6366F1]/25 cursor-pointer">
+                    <div>
+                      <p className="text-xs font-semibold text-[#111318] dark:text-[#F5F4F0]">
+                        Révélation auto (5 dernières sec.)
+                      </p>
+                      <p className="text-[11px] text-[#5B606E] dark:text-[#9CA3AF]">
+                        Affiche la réponse automatiquement en fin d’extrait.
+                      </p>
+                    </div>
+                    <input
+                      type="checkbox"
+                      checked={autoRevealLastSec}
+                      onChange={(e) => setAutoRevealLastSec(e.target.checked)}
+                      className="mt-0.5 h-4 w-4 accent-[#6366F1] rounded cursor-pointer shrink-0"
+                    />
+                  </label>
+                )}
 
                 <label className="flex items-start justify-between gap-4 cursor-pointer">
                   <div>
@@ -1025,7 +1141,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
             <button
               type="submit"
               disabled={!canCreate}
-              className={`w-full min-h-[52px] inline-flex items-center justify-center gap-2 rounded-2xl disabled:opacity-40 disabled:cursor-not-allowed px-6 py-3 font-display text-base font-bold text-white transition-colors cursor-pointer active:scale-[0.98] ${
+              className={`w-full min-h-[44px] sm:min-h-[50px] inline-flex items-center justify-center gap-2 rounded-xl sm:rounded-2xl disabled:opacity-40 disabled:cursor-not-allowed px-5 sm:px-6 py-2.5 sm:py-3 font-display text-sm sm:text-base font-bold text-white transition-colors cursor-pointer active:scale-[0.98] ${
                 ambientMode
                   ? 'bg-[#6366F1] hover:bg-[#4F46E5]'
                   : 'bg-[#059669] hover:bg-[#047857]'

@@ -28,9 +28,12 @@ import type {
   CuratedPreset,
   CustomPlaylist,
   GameHistoryEntry,
+  GridSize,
 } from './types/bingo.ts';
-import {apiUrl} from './utils/api.ts';
+import {fetchJsonSafe} from './utils/api.ts';
+import {hapticPlay} from './utils/haptics.ts';
 import {
+  decodeSharedPlaylistParam,
   loadCustomPlaylists,
   loadGameHistory,
   saveCustomPlaylists,
@@ -48,6 +51,11 @@ const JoinRoomView = lazy(() =>
 const PlaylistBuilderView = lazy(() =>
   import('./components/PlaylistBuilderView.tsx').then((m) => ({
     default: m.PlaylistBuilderView,
+  }))
+);
+const PrintableCardsModal = lazy(() =>
+  import('./components/PrintableCardsModal.tsx').then((m) => ({
+    default: m.PrintableCardsModal,
   }))
 );
 const VinylStage3D = lazy(() =>
@@ -78,9 +86,22 @@ export default function App() {
   const {isDark, toggleTheme} = useTheme();
   const [view, setView] = useState<ActiveView>('home');
   const [viewingRoom, setViewingRoom] = useState(false);
+  const [prefersLightStage] = useState<boolean>(() => {
+    if (typeof navigator === 'undefined') return false;
+    const conn = (
+      navigator as Navigator & {
+        connection?: {saveData?: boolean; effectiveType?: string};
+      }
+    ).connection;
+    return Boolean(
+      conn?.saveData || conn?.effectiveType === '2g' || conn?.effectiveType === 'slow-2g'
+    );
+  });
 
   const [presets, setPresets] = useState<CuratedPreset[]>(PUBLIC_PRESETS);
   const [trendingTracks, setTrendingTracks] = useState<BingoTrack[]>([]);
+  const [trendingFailed, setTrendingFailed] = useState(false);
+  const [trendingAttempt, setTrendingAttempt] = useState(0);
   const [customPlaylists, setCustomPlaylists] = useState<CustomPlaylist[]>(() =>
     loadCustomPlaylists()
   );
@@ -91,6 +112,12 @@ export default function App() {
   const [startInCustomGrid, setStartInCustomGrid] = useState(false);
   const [startInAmbientMode, setStartInAmbientMode] = useState(false);
   const [quickJoinCode, setQuickJoinCode] = useState('');
+  const [printSheet, setPrintSheet] = useState<{
+    title: string;
+    tracks: BingoTrack[];
+    gridSize: GridSize;
+  } | null>(null);
+  const [importToast, setImportToast] = useState<string | null>(null);
 
   const {playingTrack, isPlaying: isPreviewPlaying, toggleTrack} = useAudioPreview();
 
@@ -100,6 +127,7 @@ export default function App() {
     room,
     self,
     claimFeedback,
+    reactions,
     clearClaimFeedback,
     error: socketError,
     clearError,
@@ -112,6 +140,7 @@ export default function App() {
     syncAudio,
     toggleMarkCell,
     claimBingo,
+    sendReaction,
     resetRound,
     finishGame,
     leaveRoom,
@@ -126,36 +155,99 @@ export default function App() {
     }
   }, [room?.code, self?.id]);
 
-  // Read ?room=XXXX from invite URL on first load
+  // Read ?room=XXXX or ?pl=... shared playlist URL on first load
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const roomParam = params.get('room');
     if (roomParam && /^[a-zA-Z0-9]{4}$/.test(roomParam.trim())) {
       setQuickJoinCode(roomParam.trim().toUpperCase());
       setView('join');
+      return;
     }
+
+    const shared = decodeSharedPlaylistParam(params.get('pl') || '');
+    if (!shared) return;
+
+    window.history.replaceState({}, '', window.location.pathname || '/');
+    setImportToast(`Import de « ${shared.title} »…`);
+
+    let cancelled = false;
+    fetchJsonSafe<{tracks?: BingoTrack[]}>('/api/deezer/refresh-tracks', {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({ids: shared.ids}),
+    })
+      .then(({ok, data}) => {
+        if (cancelled) return;
+        const tracks: BingoTrack[] = ok && data && Array.isArray(data.tracks) ? data.tracks : [];
+        if (tracks.length < 9) {
+          setImportToast('Playlist partagée incomplète ou expirée.');
+          window.setTimeout(() => setImportToast(null), 4000);
+          return;
+        }
+        const imported: CustomPlaylist = {
+          id: `pl-shared-${Date.now()}`,
+          title: shared.title,
+          createdAt: Date.now(),
+          tracks,
+        };
+        setCustomPlaylists((prev) => {
+          const next = [imported, ...prev.filter((p) => p.title !== imported.title)];
+          saveCustomPlaylists(next);
+          return next;
+        });
+        setSelectedCustomId(imported.id);
+        setSelectedPresetId(null);
+        setStartInCustomGrid(false);
+        setStartInAmbientMode(false);
+        setViewingRoom(false);
+        setView('create');
+        setImportToast(`Playlist « ${shared.title} » importée (${tracks.length} titres) !`);
+        window.setTimeout(() => setImportToast(null), 4200);
+      })
+      .catch(() => {
+        if (cancelled) return;
+        setImportToast('Impossible de charger la playlist partagée.');
+        window.setTimeout(() => setImportToast(null), 4000);
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, []);
 
   // Load curated presets + live trending Deezer covers for Home wall
   useEffect(() => {
-    fetch(apiUrl('/api/deezer/curated'))
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data && Array.isArray(data.presets) && data.presets.length > 0) {
+    let cancelled = false;
+
+    fetchJsonSafe<{presets?: CuratedPreset[]}>('/api/deezer/curated')
+      .then(({ok, data}) => {
+        if (cancelled) return;
+        if (ok && data && Array.isArray(data.presets) && data.presets.length > 0) {
           setPresets(data.presets);
         }
       })
       .catch(() => {});
 
-    fetch(apiUrl('/api/deezer/trending'))
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data && Array.isArray(data.tracks)) {
+    setTrendingFailed(false);
+    fetchJsonSafe<{tracks?: BingoTrack[]}>('/api/deezer/trending')
+      .then(({ok, data}) => {
+        if (cancelled) return;
+        if (ok && data && Array.isArray(data.tracks) && data.tracks.length > 0) {
           setTrendingTracks(data.tracks);
+          setTrendingFailed(false);
+        } else {
+          setTrendingFailed(true);
         }
       })
-      .catch(() => {});
-  }, []);
+      .catch(() => {
+        if (!cancelled) setTrendingFailed(true);
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [trendingAttempt]);
 
   useEffect(() => {
     if (!viewingRoom) {
@@ -231,6 +323,7 @@ export default function App() {
   const handleToggleStageTurntable = () => {
     const target = playingTrack ?? trendingTracks[0];
     if (target) {
+      hapticPlay();
       toggleTrack(target);
     }
   };
@@ -240,11 +333,11 @@ export default function App() {
 
   return (
     <MotionConfig reducedMotion="user">
-      <div className="min-h-screen flex flex-col disco-canvas text-[#1A1330] dark:text-[#FAF7FF] transition-colors duration-200 overflow-x-clip">
-        {/* Top Bar Contract: Festive Disco Ribbon + Clean 3-Zone Header */}
-        <div className="h-1 w-full disco-ribbon" aria-hidden="true" />
-        <header className="sticky top-0 z-30 h-14 sm:h-16 bg-[#FFFDFA]/90 dark:bg-[#130E29]/90 backdrop-blur-md border-b border-[#6366F1]/15 dark:border-[#A78BFA]/15">
-          <div className="max-w-7xl mx-auto h-full px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-6">
+      <div className="min-h-[100dvh] flex flex-col disco-canvas text-[#1A1330] dark:text-[#FAF7FF] transition-colors duration-200 overflow-x-clip">
+        {/* Top Bar Contract: Safe-Area Colored Sticky Wrapper + Disco Ribbon + Clean 3-Zone Header */}
+        <header className="sticky top-0 z-30 pt-safe bg-[#FFFDFA]/92 dark:bg-[#130E29]/92 backdrop-blur-md border-b border-[#6366F1]/15 dark:border-[#A78BFA]/15">
+          <div className="h-1 w-full disco-ribbon" aria-hidden="true" />
+          <div className="max-w-7xl mx-auto h-14 sm:h-16 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-6">
             {/* Zone 1: Brand Wordmark */}
             <button
               type="button"
@@ -292,16 +385,16 @@ export default function App() {
               })}
             </nav>
 
-            {/* Zone 3: Theme Toggle + 1 contextual action */}
+            {/* Zone 3: PWA Install + Theme Toggle + 1 contextual action */}
             <div className="flex items-center gap-2 shrink-0">
-              {(showRoomScreen || view !== 'home') && <PWAInstallButton variant="header" />}
+              <PWAInstallButton variant="header" />
 
               <button
                 type="button"
                 onClick={toggleTheme}
                 aria-label={isDark ? 'Passer en mode jour' : 'Passer en mode nuit'}
                 title={isDark ? 'Mode jour' : 'Mode nuit'}
-                className="min-h-[40px] min-w-[40px] flex items-center justify-center rounded-xl bg-[#F3ECFC] dark:bg-[#221B42] hover:bg-[#E7DDF8] dark:hover:bg-[#2D2457] border border-[#6366F1]/20 dark:border-[#A78BFA]/20 text-[#1A1330] dark:text-[#FAF7FF] transition-colors shrink-0 cursor-pointer"
+                className="h-9 w-9 sm:h-10 sm:w-10 flex items-center justify-center rounded-xl bg-[#F3ECFC] dark:bg-[#221B42] hover:bg-[#E7DDF8] dark:hover:bg-[#2D2457] border border-[#6366F1]/20 dark:border-[#A78BFA]/20 text-[#1A1330] dark:text-[#FAF7FF] transition-colors shrink-0 cursor-pointer"
               >
                 {isDark ? (
                   <Sun className="w-4 h-4 text-emerald-400" />
@@ -314,7 +407,7 @@ export default function App() {
                 <button
                   type="button"
                   onClick={() => setViewingRoom(true)}
-                  className="min-h-[40px] px-3 sm:px-4 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-xs sm:text-sm font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="h-9 sm:h-10 px-3 sm:px-4 rounded-xl bg-[#059669] hover:bg-[#047857] text-xs sm:text-sm font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   <span className="sm:hidden">Salon {room?.code}</span>
                   <span className="hidden sm:inline">Reprendre ({room?.code})</span>
@@ -329,7 +422,7 @@ export default function App() {
                     setStartInAmbientMode(false);
                     navigate('create');
                   }}
-                  className="min-h-[40px] px-3 sm:px-4 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-xs sm:text-sm font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  className="h-9 sm:h-10 px-3 sm:px-4 rounded-xl bg-[#059669] hover:bg-[#047857] text-xs sm:text-sm font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                 >
                   Créer
                 </button>
@@ -368,6 +461,7 @@ export default function App() {
                 self={self}
                 connected={connected}
                 claimFeedback={claimFeedback}
+                reactions={reactions}
                 onClearClaimFeedback={clearClaimFeedback}
                 onSetCustomCard={setCustomCard}
                 onStartGame={startGame}
@@ -376,6 +470,7 @@ export default function App() {
                 onSyncAudio={syncAudio}
                 onToggleCell={toggleMarkCell}
                 onClaimBingo={claimBingo}
+                onSendReaction={sendReaction}
                 onResetRound={resetRound}
                 onFinishGame={finishGame}
                 onReturnToMenu={() => navigate('home')}
@@ -395,6 +490,9 @@ export default function App() {
                 socketError={socketError}
                 onCreateRoom={createRoom}
                 onOpenPlaylistStudio={() => navigate('playlists')}
+                onPrintCards={(title, tracks, gridSize) =>
+                  setPrintSheet({title, tracks, gridSize})
+                }
               />
             </Suspense>
           ) : view === 'join' ? (
@@ -427,23 +525,61 @@ export default function App() {
                   transition={{duration: 0.3, ease: [0.22, 1, 0.36, 1]}}
                   className="lg:col-span-5 min-w-0"
                 >
-                  <Suspense
-                    fallback={
-                      <div className="w-full h-[240px] sm:h-[300px] lg:h-[310px] rounded-3xl border-2 border-[#6366F1]/25 dark:border-[#818CF8]/30 bg-[#EAE2F8] dark:bg-[#120D26] animate-pulse" />
-                    }
-                  >
-                    <VinylStage3D
-                      isPlaying={isPreviewPlaying}
-                      isDark={isDark}
-                      nowPlayingTitle={playingTrack?.titleShort}
-                      nowPlayingArtist={playingTrack?.artist}
-                      onTogglePlay={
-                        playingTrack || trendingTracks.length > 0
-                          ? handleToggleStageTurntable
-                          : undefined
+                  {prefersLightStage ? (
+                    <div className="relative w-full h-[240px] sm:h-[300px] lg:h-[310px] rounded-3xl overflow-hidden border-2 border-[#6366F1]/25 dark:border-[#818CF8]/30 bg-gradient-to-br from-[#1B133A] via-[#120D26] to-[#0D2126] text-white flex flex-col items-center justify-center p-5 text-center shadow-[0_8px_0_rgba(19,14,41,0.18)]">
+                      <button
+                        type="button"
+                        onClick={
+                          playingTrack || trendingTracks.length > 0
+                            ? handleToggleStageTurntable
+                            : undefined
+                        }
+                        aria-label={
+                          isPreviewPlaying
+                            ? 'Mettre en pause l’extrait'
+                            : 'Lancer un extrait Deezer'
+                        }
+                        className="group relative h-32 w-32 sm:h-40 sm:w-40 rounded-full bg-[#110E1F] border-4 border-white/15 shadow-2xl flex items-center justify-center cursor-pointer transition-transform active:scale-95"
+                      >
+                        <div
+                          className={`h-24 w-24 sm:h-28 sm:w-28 rounded-full border border-white/15 flex items-center justify-center ${
+                            isPreviewPlaying ? 'animate-vinyl-spin' : ''
+                          }`}
+                        >
+                          <div className="h-14 w-14 sm:h-16 sm:w-16 rounded-full bg-gradient-to-br from-[#10B981] to-[#6366F1] flex items-center justify-center shadow-inner">
+                            {isPreviewPlaying ? (
+                              <Pause className="w-6 h-6 text-white fill-current" />
+                            ) : (
+                              <Play className="w-6 h-6 text-white fill-current ml-0.5" />
+                            )}
+                          </div>
+                        </div>
+                      </button>
+                      <p className="mt-3 text-xs font-semibold text-white/90 truncate max-w-full">
+                        {playingTrack
+                          ? `${playingTrack.titleShort} — ${playingTrack.artist}`
+                          : 'Touchez le vinyle pour écouter un extrait'}
+                      </p>
+                    </div>
+                  ) : (
+                    <Suspense
+                      fallback={
+                        <div className="w-full h-[240px] sm:h-[300px] lg:h-[310px] rounded-3xl border-2 border-[#6366F1]/25 dark:border-[#818CF8]/30 bg-[#EAE2F8] dark:bg-[#120D26] animate-pulse" />
                       }
-                    />
-                  </Suspense>
+                    >
+                      <VinylStage3D
+                        isPlaying={isPreviewPlaying}
+                        isDark={isDark}
+                        nowPlayingTitle={playingTrack?.titleShort}
+                        nowPlayingArtist={playingTrack?.artist}
+                        onTogglePlay={
+                          playingTrack || trendingTracks.length > 0
+                            ? handleToggleStageTurntable
+                            : undefined
+                        }
+                      />
+                    </Suspense>
+                  )}
                 </motion.div>
 
                 {/* Direct Party Launcher */}
@@ -479,15 +615,15 @@ export default function App() {
                         setStartInAmbientMode(false);
                         navigate('create');
                       }}
-                      className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#059669] via-[#059669] to-[#0D9488] p-4 xl:p-5 text-left text-white transition-shadow flex flex-col justify-between min-h-[108px] sm:min-h-[126px] min-w-0 cursor-pointer shadow-[0_6px_0_rgba(5,150,105,0.28)]"
+                      className="group relative overflow-hidden rounded-2xl sm:rounded-3xl bg-gradient-to-br from-[#059669] via-[#059669] to-[#0D9488] p-3.5 sm:p-4 xl:p-5 text-left text-white transition-shadow flex flex-col justify-between min-h-[84px] sm:min-h-[122px] min-w-0 cursor-pointer shadow-[0_4px_0_rgba(5,150,105,0.25)] sm:shadow-[0_6px_0_rgba(5,150,105,0.28)]"
                     >
-                      <DiscoStar className="w-16 h-16 text-white/10 absolute -right-4 -top-4 pointer-events-none" />
+                      <DiscoStar className="w-14 h-14 sm:w-16 sm:h-16 text-white/10 absolute -right-4 -top-4 pointer-events-none" />
                       <div className="relative flex items-center justify-between">
-                        <Play className="w-5 h-5 fill-current" />
+                        <Play className="w-4 h-4 sm:w-5 sm:h-5 fill-current" />
                         <ArrowRight className="w-4 h-4 opacity-85 group-hover:translate-x-1 transition-transform" />
                       </div>
-                      <div className="relative mt-3">
-                        <p className="font-display text-lg xl:text-xl font-bold leading-snug">
+                      <div className="relative mt-2 sm:mt-3">
+                        <p className="font-display text-base sm:text-lg xl:text-xl font-bold leading-snug">
                           Créer un salon
                         </p>
                         <p className="mt-0.5 text-xs text-white/90">Extraits Deezer en direct</p>
@@ -500,15 +636,15 @@ export default function App() {
                       whileTap={{scale: 0.98}}
                       transition={{duration: 0.16}}
                       onClick={handleOpenAmbientClubMode}
-                      className="group relative overflow-hidden rounded-3xl bg-gradient-to-br from-[#5B54E8] via-[#6366F1] to-[#7C3AED] p-4 xl:p-5 text-left text-white transition-shadow flex flex-col justify-between min-h-[108px] sm:min-h-[126px] min-w-0 cursor-pointer shadow-[0_6px_0_rgba(99,102,241,0.3)]"
+                      className="group relative overflow-hidden rounded-2xl sm:rounded-3xl bg-gradient-to-br from-[#5B54E8] via-[#6366F1] to-[#7C3AED] p-3.5 sm:p-4 xl:p-5 text-left text-white transition-shadow flex flex-col justify-between min-h-[84px] sm:min-h-[122px] min-w-0 cursor-pointer shadow-[0_4px_0_rgba(99,102,241,0.26)] sm:shadow-[0_6px_0_rgba(99,102,241,0.3)]"
                     >
-                      <DiscoStar className="w-16 h-16 text-white/10 absolute -right-4 -top-4 pointer-events-none" />
+                      <DiscoStar className="w-14 h-14 sm:w-16 sm:h-16 text-white/10 absolute -right-4 -top-4 pointer-events-none" />
                       <div className="relative flex items-center justify-between">
-                        <Headphones className="w-5 h-5" />
+                        <Headphones className="w-4 h-4 sm:w-5 sm:h-5" />
                         <ArrowRight className="w-4 h-4 opacity-85 group-hover:translate-x-1 transition-transform" />
                       </div>
-                      <div className="relative mt-3">
-                        <p className="font-display text-lg xl:text-xl font-bold leading-snug">
+                      <div className="relative mt-2 sm:mt-3">
+                        <p className="font-display text-base sm:text-lg xl:text-xl font-bold leading-snug">
                           Boîte de nuit
                         </p>
                         <p className="mt-0.5 text-xs text-white/90">Écoute live + détection micro</p>
@@ -521,15 +657,15 @@ export default function App() {
                       whileTap={{scale: 0.98}}
                       transition={{duration: 0.16}}
                       onClick={handleOpenCustomGridBuilder}
-                      className="group relative overflow-hidden rounded-3xl bg-[#1C1638] dark:bg-[#231C47] hover:bg-[#251D4A] border border-[#818CF8]/25 p-4 xl:p-5 text-left text-white transition-colors flex flex-col justify-between min-h-[108px] sm:min-h-[126px] min-w-0 cursor-pointer shadow-[0_6px_0_rgba(26,19,48,0.22)]"
+                      className="group relative overflow-hidden rounded-2xl sm:rounded-3xl bg-[#1C1638] dark:bg-[#231C47] hover:bg-[#251D4A] border border-[#818CF8]/25 p-3.5 sm:p-4 xl:p-5 text-left text-white transition-colors flex flex-col justify-between min-h-[84px] sm:min-h-[122px] min-w-0 cursor-pointer shadow-[0_4px_0_rgba(26,19,48,0.2)] sm:shadow-[0_6px_0_rgba(26,19,48,0.22)]"
                     >
-                      <DiscoStar className="w-16 h-16 text-[#34D399]/10 absolute -right-4 -top-4 pointer-events-none" />
+                      <DiscoStar className="w-14 h-14 sm:w-16 sm:h-16 text-[#34D399]/10 absolute -right-4 -top-4 pointer-events-none" />
                       <div className="relative flex items-center justify-between">
-                        <Grid2x2 className="w-5 h-5 text-[#34D399]" />
+                        <Grid2x2 className="w-4 h-4 sm:w-5 sm:h-5 text-[#34D399]" />
                         <ArrowRight className="w-4 h-4 opacity-80 group-hover:translate-x-1 transition-transform" />
                       </div>
-                      <div className="relative mt-3">
-                        <p className="font-display text-lg xl:text-xl font-bold leading-snug">
+                      <div className="relative mt-2 sm:mt-3">
+                        <p className="font-display text-base sm:text-lg xl:text-xl font-bold leading-snug">
                           Grille sur mesure
                         </p>
                         <p className="mt-0.5 text-xs text-[#D5CEF0]">Choisissez chaque case</p>
@@ -555,12 +691,12 @@ export default function App() {
                         }
                         placeholder="Code du salon"
                         aria-label="Code du salon à rejoindre"
-                        className="w-full min-w-0 min-h-[42px] bg-transparent font-mono text-sm tracking-widest uppercase text-[#1A1330] dark:text-[#FAF7FF] placeholder:text-[#7A7094] placeholder:tracking-normal placeholder:font-sans focus:outline-none"
+                        className="w-full min-w-0 min-h-[38px] sm:min-h-[42px] bg-transparent font-mono text-sm tracking-widest uppercase text-[#1A1330] dark:text-[#FAF7FF] placeholder:text-[#7A7094] placeholder:tracking-normal placeholder:font-sans focus:outline-none"
                       />
                     </div>
                     <button
                       type="submit"
-                      className="min-h-[44px] w-full sm:w-auto px-5 rounded-xl bg-[#F2ECFA] dark:bg-[#261F49] hover:bg-[#6366F1] hover:text-white text-sm font-semibold text-[#1A1330] dark:text-[#FAF7FF] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="min-h-[38px] sm:min-h-[42px] w-full sm:w-auto px-4 sm:px-5 rounded-xl bg-[#F2ECFA] dark:bg-[#261F49] hover:bg-[#6366F1] hover:text-white text-xs sm:text-sm font-semibold text-[#1A1330] dark:text-[#FAF7FF] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       Rejoindre
                     </button>
@@ -639,6 +775,19 @@ export default function App() {
                         </div>
                       </motion.div>
                     ))}
+                  </div>
+                ) : trendingFailed ? (
+                  <div className="rounded-2xl bg-[#F5F0FC] dark:bg-[#1A1436] border border-[#6366F1]/15 dark:border-white/10 p-5 flex flex-col sm:flex-row items-center justify-between gap-3">
+                    <p className="text-xs sm:text-sm text-[#574D73] dark:text-[#B8B0D4]">
+                      Impossible de charger les tendances Deezer pour le moment.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => setTrendingAttempt((n) => n + 1)}
+                      className="min-h-[36px] px-4 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    >
+                      Réessayer
+                    </button>
                   </div>
                 ) : (
                   <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3.5">
@@ -863,6 +1012,26 @@ export default function App() {
             )}
           </div>
         </nav>
+
+        {importToast && (
+          <div
+            role="status"
+            className="fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-6 left-1/2 -translate-x-1/2 z-50 px-4 py-2.5 rounded-2xl bg-[#1A1330] text-white text-xs sm:text-sm font-semibold shadow-xl border border-white/15"
+          >
+            {importToast}
+          </div>
+        )}
+
+        {printSheet && (
+          <Suspense fallback={null}>
+            <PrintableCardsModal
+              title={printSheet.title}
+              tracks={printSheet.tracks}
+              initialGridSize={printSheet.gridSize}
+              onClose={() => setPrintSheet(null)}
+            />
+          </Suspense>
+        )}
 
         <OfflineIndicator />
       </div>

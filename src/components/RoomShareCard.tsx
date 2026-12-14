@@ -1,5 +1,4 @@
 import React, {useEffect, useState} from 'react';
-import QRCode from 'qrcode';
 import {Check, Copy, Share2} from 'lucide-react';
 
 interface RoomShareCardProps {
@@ -22,15 +21,19 @@ export const RoomShareCard: React.FC<RoomShareCardProps> = ({
       : `/?room=${roomCode}`;
 
   useEffect(() => {
+    if (compact) return;
     let active = true;
-    QRCode.toDataURL(joinUrl, {
-      width: 220,
-      margin: 2,
-      color: {
-        dark: '#111318',
-        light: '#FFFFFF',
-      },
-    })
+    import('qrcode')
+      .then((mod) =>
+        mod.default.toDataURL(joinUrl, {
+          width: 220,
+          margin: 2,
+          color: {
+            dark: '#111318',
+            light: '#FFFFFF',
+          },
+        })
+      )
       .then((url) => {
         if (active) setQrDataUrl(url);
       })
@@ -38,7 +41,7 @@ export const RoomShareCard: React.FC<RoomShareCardProps> = ({
     return () => {
       active = false;
     };
-  }, [joinUrl]);
+  }, [joinUrl, compact]);
 
   const handleCopy = async () => {
     try {
@@ -97,16 +100,16 @@ export const RoomShareCard: React.FC<RoomShareCardProps> = ({
             <button
               type="button"
               onClick={handleCopy}
-              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 rounded-xl bg-[#F2ECFA] dark:bg-[#241D45] hover:bg-[#E6DCF8] dark:hover:bg-[#2F2659] border border-[#6366F1]/20 dark:border-white/10 text-xs font-semibold text-[#1A1330] dark:text-[#FAF7FF] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[38px] sm:min-h-[42px] inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-[#F2ECFA] dark:bg-[#241D45] hover:bg-[#E6DCF8] dark:hover:bg-[#2F2659] border border-[#6366F1]/20 dark:border-white/10 text-xs font-semibold text-[#1A1330] dark:text-[#FAF7FF] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {copied ? (
                 <>
-                  <Check className="w-4 h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
+                  <Check className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-emerald-600 dark:text-emerald-400 shrink-0" />
                   Lien copié
                 </>
               ) : (
                 <>
-                  <Copy className="w-4 h-4 shrink-0" />
+                  <Copy className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                   Copier lien
                 </>
               )}
@@ -115,9 +118,9 @@ export const RoomShareCard: React.FC<RoomShareCardProps> = ({
             <button
               type="button"
               onClick={handleNativeShare}
-              className="min-h-[44px] inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[38px] sm:min-h-[42px] inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-xs font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
-              <Share2 className="w-4 h-4 shrink-0" />
+              <Share2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               Inviter
             </button>
           </div>

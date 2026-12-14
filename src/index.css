@@ -2,9 +2,9 @@
 @custom-variant dark (&:where(.dark, .dark *));
 
 @theme {
-  --font-display: "Fraunces", Georgia, serif;
-  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
-  --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, monospace;
+  --font-display: "Fraunces Variable", Georgia, serif;
+  --font-sans: "Plus Jakarta Sans Variable", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "JetBrains Mono Variable", ui-monospace, SFMono-Regular, monospace;
 }
 
 @layer base {
@@ -12,6 +12,8 @@
   body {
     overflow-x: clip;
     max-width: 100%;
+    min-height: 100%;
+    min-height: 100dvh;
   }
 
   html {
@@ -19,12 +21,17 @@
     background-color: #F7F3FB;
     color: #1A1330;
     scroll-behavior: smooth;
+    color-scheme: light;
   }
 
   html.dark {
     background-color: #0D0A1C;
     color: #FAF7FF;
     color-scheme: dark;
+  }
+
+  body {
+    background-color: inherit;
   }
 
   h1, h2, h3, .font-display {
@@ -81,6 +88,10 @@
   background-image: linear-gradient(90deg, #10B981 0%, #34D399 28%, #818CF8 66%, #6366F1 100%);
 }
 
+.pt-safe {
+  padding-top: env(safe-area-inset-top);
+}
+
 .pb-safe {
   padding-bottom: max(0.5rem, env(safe-area-inset-bottom));
 }
@@ -113,9 +124,63 @@
   animation: star-twinkle 3.8s ease-in-out infinite;
 }
 
+@keyframes reaction-pop {
+  0% {
+    opacity: 0;
+    transform: translateY(14px) scale(0.86);
+  }
+  18% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  84% {
+    opacity: 1;
+    transform: translateY(-6px) scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: translateY(-16px) scale(0.95);
+  }
+}
+
+.animate-reaction-pop {
+  animation: reaction-pop 3.1s cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .animate-vinyl-spin,
-  .animate-star-twinkle {
+  .animate-star-twinkle,
+  .animate-reaction-pop {
     animation: none;
+  }
+}
+
+@media print {
+  body.printing-bingo-cards > :not(.bingo-print-portal) {
+    display: none !important;
+  }
+
+  body.printing-bingo-cards {
+    background: #ffffff !important;
+    color: #111318 !important;
+  }
+
+  body.printing-bingo-cards .bingo-print-portal {
+    position: static !important;
+    inset: auto !important;
+    background: #ffffff !important;
+    backdrop-filter: none !important;
+    padding: 0 !important;
+    overflow: visible !important;
+  }
+
+  body.printing-bingo-cards .no-print {
+    display: none !important;
+  }
+
+  body.printing-bingo-cards .print-card-item {
+    break-inside: avoid;
+    page-break-inside: avoid;
+    box-shadow: none !important;
   }
 }

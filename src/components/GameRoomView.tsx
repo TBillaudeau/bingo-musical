@@ -1,19 +1,23 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {Suspense, lazy, useEffect, useRef, useState} from 'react';
 import {createPortal} from 'react-dom';
 import confetti from 'canvas-confetti';
 import {
   AlertTriangle,
   ArrowLeft,
+  Camera,
   Check,
   Crown,
+  Flame,
   Grid2x2,
   Headphones,
   History,
   LogOut,
   Play,
+  Printer,
   QrCode,
   RotateCcw,
   Trophy,
+  Tv,
   Users,
   X,
 } from 'lucide-react';
@@ -21,22 +25,36 @@ import type {
   BingoTrack,
   ClaimFeedback,
   PublicRoomState,
+  RoomReaction,
   SelfPlayerState,
 } from '../types/bingo.ts';
+import {REACTION_EMOJIS} from '../utils/bingoLogic.ts';
+import {hapticBingo, hapticError, hapticTap} from '../utils/haptics.ts';
 import {playBingoFanfare, playFalseBingoSound} from '../utils/soundFx.ts';
 import {appendGameHistory} from '../utils/storage.ts';
 import {AmbientAutoListener} from './AmbientAutoListener.tsx';
 import {BingoCardGrid} from './BingoCardGrid.tsx';
 import {CustomGridEditor} from './CustomGridEditor.tsx';
-import {DJDeckPlayer} from './DJDeckPlayer.tsx';
+import {DJDeckPlayer, type DJPlaybackSnapshot} from './DJDeckPlayer.tsx';
 import {PlayableCover} from './PlayableCover.tsx';
 import {RoomShareCard} from './RoomShareCard.tsx';
+
+const TVStageModal = lazy(() =>
+  import('./TVStageModal.tsx').then((m) => ({default: m.TVStageModal}))
+);
+const PrintableCardsModal = lazy(() =>
+  import('./PrintableCardsModal.tsx').then((m) => ({default: m.PrintableCardsModal}))
+);
+const InstaStoryModal = lazy(() =>
+  import('./InstaStoryModal.tsx').then((m) => ({default: m.InstaStoryModal}))
+);
 
 interface GameRoomViewProps {
   room: PublicRoomState;
   self: SelfPlayerState;
   connected: boolean;
   claimFeedback: ClaimFeedback | null;
+  reactions: RoomReaction[];
   onClearClaimFeedback: () => void;
   onSetCustomCard: (cells: (BingoTrack | null)[]) => void;
   onStartGame: () => void;
@@ -45,6 +63,7 @@ interface GameRoomViewProps {
   onSyncAudio: (playing: boolean) => void;
   onToggleCell: (cellIndex: number) => void;
   onClaimBingo: () => void;
+  onSendReaction: (emoji: string) => void;
   onResetRound: () => void;
   onFinishGame: () => void;
   onReturnToMenu: () => void;
@@ -56,6 +75,7 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
   self,
   connected,
   claimFeedback,
+  reactions,
   onClearClaimFeedback,
   onSetCustomCard,
   onStartGame,
@@ -64,6 +84,7 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
   onSyncAudio,
   onToggleCell,
   onClaimBingo,
+  onSendReaction,
   onResetRound,
   onFinishGame,
   onReturnToMenu,
@@ -71,6 +92,15 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
 }) => {
   const [mobilePanel, setMobilePanel] = useState<'card' | 'room'>('card');
   const [showShareModal, setShowShareModal] = useState(false);
+  const [showTVModal, setShowTVModal] = useState(false);
+  const [showPrintModal, setShowPrintModal] = useState(false);
+  const [showStoryModal, setShowStoryModal] = useState(false);
+  const [playback, setPlayback] = useState<DJPlaybackSnapshot>({
+    isPlaying: false,
+    currentTime: 0,
+    duration: room.settings.clipDurationSec ?? 30,
+    countdownSec: null,
+  });
   const [editingGridInLobby, setEditingGridInLobby] = useState(
     room.settings.customCardMode && !self.customCardSaved
   );
@@ -109,6 +139,7 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
     lastFeedbackIdRef.current = claimFeedback.id;
 
     if (claimFeedback.valid) {
+      hapticBingo();
       playBingoFanfare();
       confetti({
         particleCount: 130,
@@ -123,6 +154,7 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
         tracks: claimFeedback.winningTracks,
       });
     } else {
+      hapticError();
       playFalseBingoSound();
     }
   }, [claimFeedback]);
@@ -183,77 +215,63 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
     setTimeout(() => setSavedNotice(false), 3000);
   };
 
-  const winModeText =
-    room.settings.winMode === 'line'
-      ? '1 Ligne'
-      : room.settings.winMode === 'two_lines'
-        ? '2 Lignes'
-        : 'Carton plein';
-
   return (
-    <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-4 sm:py-8 space-y-4 sm:space-y-5">
+    <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-2.5 sm:py-5 space-y-2.5 sm:space-y-4">
       {/* Room Header Bar */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4 pb-4 border-b border-black/10 dark:border-white/10">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3 pb-2.5 sm:pb-3 border-b border-black/10 dark:border-white/10">
         <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-[#5B606E] dark:text-[#9CA3AF]">
-            <span className="inline-flex items-center gap-1.5 font-mono font-bold text-[#111318] dark:text-[#F5F4F0]">
-              <span
-                className={`h-2 w-2 rounded-full ${
-                  connected ? 'bg-[#10B981]' : 'bg-amber-500'
-                }`}
-                aria-hidden="true"
-              />
-              Salon {room.code}
-            </span>
-            <span aria-hidden="true">·</span>
-            <span>Grille {room.settings.gridSize}×{room.settings.gridSize}</span>
-            <span aria-hidden="true">·</span>
-            <span>{winModeText}</span>
-            {isAmbient && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span className="font-semibold text-[#6366F1] dark:text-indigo-400">
-                  Boîte de nuit / Live
-                </span>
-              </>
-            )}
-            {room.settings.blindMode && !isAmbient && (
-              <>
-                <span aria-hidden="true">·</span>
-                <span>Blind Test</span>
-              </>
-            )}
-          </div>
-          <h1 className="mt-1 font-display text-xl sm:text-3xl font-bold tracking-tight text-[#111318] dark:text-[#F5F4F0] truncate">
+          <h1 className="font-display text-lg sm:text-2xl font-bold tracking-tight leading-tight text-[#111318] dark:text-[#F5F4F0] truncate">
             {room.playlistTitle}
           </h1>
         </div>
 
-        <div className="grid grid-cols-3 sm:flex sm:items-center gap-2 w-full sm:w-auto shrink-0">
+        <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 w-full sm:w-auto shrink-0">
           <button
             type="button"
             onClick={onReturnToMenu}
-            className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-xl bg-white dark:bg-[#171920] hover:bg-[#ECEEF2] dark:hover:bg-[#232733] border border-black/10 dark:border-white/10 text-xs font-semibold text-[#111318] dark:text-[#F5F4F0] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-[32px] sm:min-h-[36px] inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg sm:rounded-xl bg-white dark:bg-[#171920] hover:bg-[#ECEEF2] dark:hover:bg-[#232733] border border-black/10 dark:border-white/10 text-xs font-semibold text-[#111318] dark:text-[#F5F4F0] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <ArrowLeft className="w-4 h-4 shrink-0" />
+            <ArrowLeft className="w-3.5 h-3.5 shrink-0" />
             <span>Menu</span>
           </button>
 
           <button
             type="button"
             onClick={() => setShowShareModal(true)}
-            className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-xl bg-white dark:bg-[#171920] hover:bg-[#ECEEF2] dark:hover:bg-[#232733] border border-black/10 dark:border-white/10 text-xs font-semibold text-[#111318] dark:text-[#F5F4F0] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="min-h-[32px] sm:min-h-[36px] inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg sm:rounded-xl bg-white dark:bg-[#171920] hover:bg-[#ECEEF2] dark:hover:bg-[#232733] border border-black/10 dark:border-white/10 text-xs font-semibold text-[#111318] dark:text-[#F5F4F0] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <QrCode className="w-4 h-4 text-[#10B981] shrink-0" />
+            <QrCode className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
             <span className="font-mono">{room.code}</span>
+          </button>
+
+          {!isAmbient && (
+            <button
+              type="button"
+              onClick={() => setShowTVModal(true)}
+              title="Vue Grand Écran / TV"
+              className="min-h-[32px] sm:min-h-[36px] inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg sm:rounded-xl bg-white dark:bg-[#171920] hover:bg-indigo-50 dark:hover:bg-indigo-950/50 border border-black/10 dark:border-white/10 text-xs font-semibold text-[#111318] dark:text-[#F5F4F0] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Tv className="w-3.5 h-3.5 text-[#6366F1] shrink-0" />
+              <span>TV</span>
+            </button>
+          )}
+
+          <button
+            type="button"
+            onClick={() => setShowStoryModal(true)}
+            title="Créer une Story Instagram"
+            className="min-h-[32px] sm:min-h-[36px] inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg sm:rounded-xl bg-white dark:bg-[#171920] hover:bg-emerald-50 dark:hover:bg-emerald-950/50 border border-black/10 dark:border-white/10 text-xs font-semibold text-[#111318] dark:text-[#F5F4F0] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Camera className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
+            <span>Story</span>
           </button>
 
           <button
             type="button"
             onClick={onLeaveRoom}
-            className="min-h-[42px] inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3.5 py-2 rounded-xl bg-white dark:bg-[#171920] hover:bg-red-50 dark:hover:bg-red-950/50 border border-black/10 dark:border-white/10 hover:border-red-200 dark:hover:border-red-500/30 text-xs font-semibold text-[#5B606E] dark:text-[#9CA3AF] hover:text-red-700 dark:hover:text-red-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            className="ml-auto sm:ml-0 min-h-[32px] sm:min-h-[36px] inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1 sm:py-1.5 rounded-lg sm:rounded-xl bg-white dark:bg-[#171920] hover:bg-red-50 dark:hover:bg-red-950/50 border border-black/10 dark:border-white/10 hover:border-red-200 dark:hover:border-red-500/30 text-xs font-semibold text-[#5B606E] dark:text-[#9CA3AF] hover:text-red-700 dark:hover:text-red-400 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
           >
-            <LogOut className="w-4 h-4 shrink-0" />
+            <LogOut className="w-3.5 h-3.5 shrink-0" />
             <span>Quitter</span>
           </button>
         </div>
@@ -303,16 +321,29 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
                     </p>
                   </div>
 
-                  {showOwnCard && (
-                    <button
-                      type="button"
-                      onClick={() => setEditingGridInLobby((v) => !v)}
-                      className="min-h-[42px] w-full sm:w-auto inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl bg-[#F4F5F7] dark:bg-[#1E212B] hover:bg-[#E7E9EE] dark:hover:bg-[#282C38] border border-black/10 dark:border-white/10 text-xs font-semibold text-[#111318] dark:text-[#F5F4F0] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                    >
-                      <Grid2x2 className="w-4 h-4 text-[#6366F1] shrink-0" />
-                      {editingGridInLobby ? 'Fermer' : 'Modifier ma grille'}
-                    </button>
-                  )}
+                  <div className="flex flex-wrap items-center gap-2 w-full sm:w-auto">
+                    {room.poolPreview.length >= 9 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowPrintModal(true)}
+                        className="min-h-[36px] sm:min-h-[40px] flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3 py-1.5 sm:py-2 rounded-xl bg-[#F4F5F7] dark:bg-[#1E212B] hover:bg-[#E7E9EE] dark:hover:bg-[#282C38] border border-black/10 dark:border-white/10 text-xs font-semibold text-[#111318] dark:text-[#F5F4F0] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Printer className="w-4 h-4 text-[#10B981] shrink-0" />
+                        Imprimer
+                      </button>
+                    )}
+
+                    {showOwnCard && (
+                      <button
+                        type="button"
+                        onClick={() => setEditingGridInLobby((v) => !v)}
+                        className="min-h-[36px] sm:min-h-[40px] flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 px-3.5 py-1.5 sm:py-2 rounded-xl bg-[#F4F5F7] dark:bg-[#1E212B] hover:bg-[#E7E9EE] dark:hover:bg-[#282C38] border border-black/10 dark:border-white/10 text-xs font-semibold text-[#111318] dark:text-[#F5F4F0] transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      >
+                        <Grid2x2 className="w-4 h-4 text-[#6366F1] shrink-0" />
+                        {editingGridInLobby ? 'Fermer' : 'Modifier ma grille'}
+                      </button>
+                    )}
+                  </div>
                 </div>
 
                 {savedNotice && (
@@ -326,13 +357,13 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
                   <button
                     type="button"
                     onClick={onStartGame}
-                    className={`w-full min-h-[52px] inline-flex items-center justify-center gap-2.5 rounded-2xl px-6 py-3 font-display text-base font-bold text-white transition-colors cursor-pointer active:scale-[0.98] ${
+                    className={`w-full min-h-[44px] sm:min-h-[50px] inline-flex items-center justify-center gap-2 rounded-xl sm:rounded-2xl px-5 py-2.5 sm:py-3 font-display text-sm sm:text-base font-bold text-white transition-colors cursor-pointer active:scale-[0.98] ${
                       isAmbient
                         ? 'bg-[#6366F1] hover:bg-[#4F46E5]'
                         : 'bg-[#059669] hover:bg-[#047857]'
                     }`}
                   >
-                    {isAmbient ? <Headphones className="w-5 h-5" /> : <Play className="w-5 h-5" />}
+                    {isAmbient ? <Headphones className="w-4 h-4 sm:w-5 sm:h-5" /> : <Play className="w-4 h-4 sm:w-5 sm:h-5" />}
                     Démarrer ({room.players.length})
                   </button>
                 ) : (
@@ -362,10 +393,10 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
                   >
                     <div className="flex items-center gap-3 min-w-0">
                       <div
-                        className="h-9 w-9 rounded-full flex items-center justify-center text-xs font-bold text-white shrink-0"
+                        className="h-9 w-9 rounded-full flex items-center justify-center text-base font-bold text-white shrink-0"
                         style={{backgroundColor: p.avatarColor}}
                       >
-                        {p.name.slice(0, 2).toUpperCase()}
+                        {p.avatarEmoji || p.name.slice(0, 2).toUpperCase()}
                       </div>
                       <div className="min-w-0">
                         <p className="text-sm font-semibold text-[#111318] dark:text-[#F5F4F0] truncate">
@@ -401,7 +432,7 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
         </div>
       ) : (
         /* ACTIVE GAME & PODIUM PHASE */
-        <div className="space-y-5">
+        <div className="space-y-2.5 sm:space-y-4">
           {room.winners.length > 0 && (
             <div className="rounded-3xl bg-indigo-50 dark:bg-indigo-950/40 border-2 border-indigo-300 dark:border-indigo-500/45 p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
               <div className="space-y-1">
@@ -420,16 +451,16 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
                   <button
                     type="button"
                     onClick={onResetRound}
-                    className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                    className="min-h-[38px] sm:min-h-[42px] inline-flex items-center gap-2 px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                   >
-                    <RotateCcw className="w-4 h-4" />
+                    <RotateCcw className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
                     Nouvelle manche
                   </button>
                   {room.status !== 'finished' && (
                     <button
                       type="button"
                       onClick={onFinishGame}
-                      className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-white dark:bg-[#171920] hover:bg-indigo-100 dark:hover:bg-indigo-900/40 border border-indigo-300 dark:border-indigo-500/40 text-sm font-semibold text-indigo-950 dark:text-indigo-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                      className="min-h-[38px] sm:min-h-[42px] inline-flex items-center gap-2 px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-white dark:bg-[#171920] hover:bg-indigo-100 dark:hover:bg-indigo-900/40 border border-indigo-300 dark:border-indigo-500/40 text-xs sm:text-sm font-semibold text-indigo-950 dark:text-indigo-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
                     >
                       Clôturer
                     </button>
@@ -444,25 +475,29 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
             <DJDeckPlayer
               currentTrack={room.currentTrack}
               isHost={self.isHost}
+              isFinished={room.status === 'finished'}
               blindMode={room.settings.blindMode}
               revealed={room.currentTrackRevealed}
               playerAudioEnabled={room.settings.playerAudio}
               remotePlaying={room.audioPlaying}
               drawnCount={room.drawnCount}
               totalPoolCount={room.totalPoolCount}
+              clipDurationSec={room.settings.clipDurationSec}
+              autoRevealLastSec={room.settings.autoRevealLastSec}
               onDrawNext={onDrawNext}
               onToggleReveal={onToggleReveal}
               onSyncAudio={onSyncAudio}
+              onPlaybackStateChange={setPlayback}
             />
           )}
 
           {/* Mobile Panel Switcher */}
           {showOwnCard && (
-            <div className="grid grid-cols-2 lg:hidden items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#171920] border border-black/10 dark:border-white/10">
+            <div className="grid grid-cols-2 lg:hidden items-center gap-1 p-0.5 rounded-xl bg-white dark:bg-[#171920] border border-black/10 dark:border-white/10">
               <button
                 type="button"
                 onClick={() => setMobilePanel('card')}
-                className={`min-h-[42px] min-w-0 px-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap truncate cursor-pointer ${
+                className={`min-h-[32px] min-w-0 px-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap truncate cursor-pointer ${
                   mobilePanel === 'card'
                     ? 'bg-[#059669] text-white'
                     : 'text-[#5B606E] dark:text-[#9CA3AF]'
@@ -473,7 +508,7 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
               <button
                 type="button"
                 onClick={() => setMobilePanel('room')}
-                className={`min-h-[42px] min-w-0 px-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap truncate cursor-pointer ${
+                className={`min-h-[32px] min-w-0 px-2 rounded-lg text-xs font-semibold transition-colors whitespace-nowrap truncate cursor-pointer ${
                   mobilePanel === 'room'
                     ? 'bg-[#059669] text-white'
                     : 'text-[#5B606E] dark:text-[#9CA3AF]'
@@ -486,11 +521,11 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
             </div>
           )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 sm:gap-6 items-start">
             {/* Bingo Card Column */}
             {showOwnCard && (
               <div
-                className={`lg:col-span-7 xl:col-span-8 ${
+                className={`lg:col-span-7 xl:col-span-8 space-y-2.5 ${
                   mobilePanel === 'card' ? 'block' : 'hidden lg:block'
                 }`}
               >
@@ -502,11 +537,36 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
                   markedIndices={self.markedIndices}
                   winningLineIndices={self.winningLineIndices}
                   hasWon={hasWon}
+                  claimedLineCount={self.claimedLineCount ?? 0}
+                  claimedFullHouse={Boolean(self.claimedFullHouse)}
                   canClaim={room.status === 'playing' && (isAmbient || room.drawnCount > 0)}
                   inlineFeedback={claimFeedback}
                   onToggleCell={onToggleCell}
                   onClaimBingo={onClaimBingo}
                 />
+
+                {/* Compact Live Reactions Bar */}
+                <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-white/85 dark:bg-[#17132E]/90 border border-black/8 dark:border-white/10">
+                  <span className="text-[11px] font-semibold text-[#574D73] dark:text-[#B8B0D4] shrink-0">
+                    Réagir
+                  </span>
+                  <div className="flex items-center gap-1.5">
+                    {REACTION_EMOJIS.map((emoji) => (
+                      <button
+                        key={emoji}
+                        type="button"
+                        onClick={() => {
+                          hapticTap();
+                          onSendReaction(emoji);
+                        }}
+                        aria-label={`Envoyer ${emoji}`}
+                        className="h-8 w-9 rounded-xl bg-[#F4F5F7] dark:bg-[#221B42] hover:bg-indigo-100 dark:hover:bg-indigo-900/50 active:scale-90 text-base flex items-center justify-center transition-transform cursor-pointer"
+                      >
+                        {emoji}
+                      </button>
+                    ))}
+                  </div>
+                </div>
               </div>
             )}
 
@@ -548,19 +608,26 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
                           <div className="flex items-center justify-between gap-2 text-sm">
                             <div className="flex items-center gap-2 min-w-0">
                               <span
-                                className="h-2.5 w-2.5 rounded-full shrink-0"
+                                className="h-6 w-6 rounded-full flex items-center justify-center text-xs shrink-0 text-white"
                                 style={{backgroundColor: p.avatarColor}}
                                 aria-hidden="true"
-                              />
+                              >
+                                {p.avatarEmoji || p.name.slice(0, 1).toUpperCase()}
+                              </span>
                               <span className="font-semibold text-[#111318] dark:text-[#F5F4F0] truncate">
                                 {p.name}
                                 {p.id === self.id ? ' (Vous)' : ''}
                               </span>
-                              {p.hasWon && (
+                              {p.hasWon ? (
                                 <span className="text-xs font-bold text-[#6366F1] dark:text-indigo-400 whitespace-nowrap">
                                   · Bingo #{p.winRank}
                                 </span>
-                              )}
+                              ) : p.nearBingo ? (
+                                <span className="inline-flex items-center gap-0.5 text-xs font-bold text-amber-600 dark:text-amber-400 whitespace-nowrap">
+                                  <Flame className="w-3.5 h-3.5 shrink-0" />
+                                  À 1 case !
+                                </span>
+                              ) : null}
                             </div>
                             <span className="font-mono text-xs text-[#5B606E] dark:text-[#9CA3AF] tabular-nums shrink-0">
                               {p.markedCount}/{p.totalCells}
@@ -569,7 +636,11 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
                           <div className="h-1.5 w-full rounded-full bg-black/5 dark:bg-white/10 overflow-hidden">
                             <div
                               className={`h-full transition-all duration-300 ${
-                                p.hasWon ? 'bg-[#6366F1]' : 'bg-[#10B981]'
+                                p.hasWon
+                                  ? 'bg-[#6366F1]'
+                                  : p.nearBingo
+                                    ? 'bg-amber-500'
+                                    : 'bg-[#10B981]'
                               }`}
                               style={{width: `${pct}%`}}
                             />
@@ -584,7 +655,7 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
                     <button
                       type="button"
                       onClick={onResetRound}
-                      className="flex-1 min-h-[42px] inline-flex items-center justify-center gap-2 px-3 py-2 rounded-xl bg-[#F4F5F7] dark:bg-[#1E212B] hover:bg-[#E7E9EE] dark:hover:bg-[#282C38] text-xs font-semibold text-[#111318] dark:text-[#F5F4F0] transition-colors cursor-pointer"
+                      className="flex-1 min-h-[38px] sm:min-h-[40px] inline-flex items-center justify-center gap-2 px-3 py-1.5 sm:py-2 rounded-xl bg-[#F4F5F7] dark:bg-[#1E212B] hover:bg-[#E7E9EE] dark:hover:bg-[#282C38] text-xs font-semibold text-[#111318] dark:text-[#F5F4F0] transition-colors cursor-pointer"
                     >
                       <RotateCcw className="w-3.5 h-3.5" />
                       Nouvelle manche
@@ -718,35 +789,70 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
                 </div>
               )}
 
-              <div className="flex flex-col sm:flex-row gap-2.5 pt-1">
+              <div className="space-y-2.5 pt-1">
                 <button
                   type="button"
                   onClick={() => {
                     setVictoryBanner(null);
                     onClearClaimFeedback();
+                    setShowStoryModal(true);
                   }}
-                  className="flex-1 min-h-[48px] rounded-xl bg-[#F2ECFA] dark:bg-[#241D45] hover:bg-[#E7DEF6] dark:hover:bg-[#2F2659] text-sm font-semibold text-[#1A1330] dark:text-[#FAF7FF] transition-colors cursor-pointer"
+                  className="w-full min-h-[42px] sm:min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#10B981] to-[#6366F1] hover:opacity-95 text-sm font-bold text-white transition-opacity cursor-pointer"
                 >
-                  Continuer la manche
+                  <Camera className="w-4 h-4" />
+                  Partager en Story Insta
                 </button>
-                {self.isHost && (
+
+                <div className="flex flex-col sm:flex-row gap-2.5">
                   <button
                     type="button"
                     onClick={() => {
                       setVictoryBanner(null);
                       onClearClaimFeedback();
-                      onResetRound();
                     }}
-                    className="flex-1 min-h-[48px] rounded-xl bg-[#059669] hover:bg-[#047857] text-sm font-semibold text-white transition-colors cursor-pointer"
+                    className="flex-1 min-h-[42px] sm:min-h-[46px] rounded-xl bg-[#F2ECFA] dark:bg-[#241D45] hover:bg-[#E7DEF6] dark:hover:bg-[#2F2659] text-sm font-semibold text-[#1A1330] dark:text-[#FAF7FF] transition-colors cursor-pointer"
                   >
-                    Nouvelle manche
+                    Continuer la manche
                   </button>
-                )}
+                  {self.isHost && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setVictoryBanner(null);
+                        onClearClaimFeedback();
+                        onResetRound();
+                      }}
+                      className="flex-1 min-h-[42px] sm:min-h-[46px] rounded-xl bg-[#059669] hover:bg-[#047857] text-sm font-semibold text-white transition-colors cursor-pointer"
+                    >
+                      Nouvelle manche
+                    </button>
+                  )}
+                </div>
               </div>
             </div>
           </div>,
           document.body
         )}
+
+      {/* Floating Live Reactions Overlay */}
+      {reactions.length > 0 && !showTVModal && (
+        <div
+          aria-live="polite"
+          className="pointer-events-none fixed bottom-[calc(4.5rem+env(safe-area-inset-bottom))] md:bottom-6 right-3 sm:right-6 z-40 flex flex-col items-end gap-1.5"
+        >
+          {reactions.slice(-4).map((r) => (
+            <div
+              key={r.id}
+              className="animate-reaction-pop inline-flex items-center gap-2 rounded-2xl bg-[#1A1330]/90 text-white border border-white/15 px-3 py-1.5 text-xs shadow-xl backdrop-blur-md"
+            >
+              <span className="text-lg leading-none">{r.emoji}</span>
+              <span className="font-semibold">
+                {r.avatarEmoji} {r.playerName}
+              </span>
+            </div>
+          ))}
+        </div>
+      )}
 
       {/* Share Modal (portaled to body for exact viewport centering) */}
       {showShareModal &&
@@ -778,6 +884,60 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
           </div>,
           document.body
         )}
+
+      {/* Grand Écran / TV Stage Modal (lazy-loaded on demand) */}
+      {showTVModal && (
+        <Suspense fallback={null}>
+          <TVStageModal
+            room={room}
+            isHost={self.isHost}
+            playback={playback}
+            reactions={reactions}
+            onDrawNext={onDrawNext}
+            onToggleReveal={onToggleReveal}
+            onClose={() => setShowTVModal(false)}
+          />
+        </Suspense>
+      )}
+
+      {/* Printable Paper / PDF Bingo Cards Modal (lazy-loaded on demand) */}
+      {showPrintModal && (
+        <Suspense fallback={null}>
+          <PrintableCardsModal
+            title={room.playlistTitle}
+            tracks={room.poolPreview}
+            initialGridSize={room.settings.gridSize}
+            roomCode={room.code}
+            onClose={() => setShowPrintModal(false)}
+          />
+        </Suspense>
+      )}
+
+      {/* Instagram Story 9:16 Export Modal (lazy-loaded on demand) */}
+      {showStoryModal && (
+        <Suspense fallback={null}>
+          <InstaStoryModal
+            mode="game"
+            playlistTitle={room.playlistTitle}
+            shareUrl={
+              typeof window !== 'undefined'
+                ? `${window.location.origin}/?room=${encodeURIComponent(room.code)}`
+                : `/?room=${room.code}`
+            }
+            roomCode={room.code}
+            gridSize={room.settings.gridSize}
+            card={self.card}
+            markedIndices={self.markedIndices}
+            winningLineIndices={self.winningLineIndices}
+            winners={room.winners}
+            playerName={self.name}
+            playerEmoji={self.avatarEmoji}
+            playerCount={room.players.length}
+            drawnCount={room.drawnCount}
+            onClose={() => setShowStoryModal(false)}
+          />
+        </Suspense>
+      )}
     </div>
   );
 };

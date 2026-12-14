@@ -1,8 +1,28 @@
-import React, {useState} from 'react';
-import {Loader2, Play, Plus, Save, Search, Trash2} from 'lucide-react';
+import React, {Suspense, lazy, useEffect, useState} from 'react';
+import {
+  Camera,
+  Check,
+  Link2,
+  Loader2,
+  Play,
+  Plus,
+  Printer,
+  Save,
+  Search,
+  Trash2,
+  X,
+} from 'lucide-react';
 import type {BingoTrack, CustomPlaylist} from '../types/bingo.ts';
-import {apiUrl} from '../utils/api.ts';
+import {fetchJsonSafe} from '../utils/api.ts';
+import {encodeSharedPlaylistUrl} from '../utils/storage.ts';
 import {PlayableCover} from './PlayableCover.tsx';
+
+const PrintableCardsModal = lazy(() =>
+  import('./PrintableCardsModal.tsx').then((m) => ({default: m.PrintableCardsModal}))
+);
+const InstaStoryModal = lazy(() =>
+  import('./InstaStoryModal.tsx').then((m) => ({default: m.InstaStoryModal}))
+);
 
 interface PlaylistBuilderViewProps {
   playlists: CustomPlaylist[];
@@ -23,24 +43,62 @@ export const PlaylistBuilderView: React.FC<PlaylistBuilderViewProps> = ({
   const [results, setResults] = useState<BingoTrack[]>([]);
   const [searching, setSearching] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [printTarget, setPrintTarget] = useState<CustomPlaylist | null>(null);
+  const [storyTarget, setStoryTarget] = useState<CustomPlaylist | null>(null);
 
-  const handleSearch = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const q = query.trim();
-    if (!q) return;
-    setSearching(true);
-    setError(null);
+  const handleCopyShareLink = async (pl: CustomPlaylist) => {
+    const shareUrl = encodeSharedPlaylistUrl(
+      pl.title,
+      pl.tracks.map((t) => t.id)
+    );
     try {
-      const res = await fetch(apiUrl(`/api/deezer/search?type=track&q=${encodeURIComponent(q)}`));
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Erreur Deezer');
-      setResults(Array.isArray(data.tracks) ? data.tracks : []);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'Erreur de recherche.');
-    } finally {
-      setSearching(false);
+      await navigator.clipboard.writeText(shareUrl);
+      setCopiedId(pl.id);
+      window.setTimeout(() => {
+        setCopiedId((prev) => (prev === pl.id ? null : prev));
+      }, 2200);
+    } catch {
+      // Clipboard blocked in restricted context
     }
   };
+
+  useEffect(() => {
+    const q = query.trim();
+    if (q.length < 2) {
+      setResults([]);
+      setError(null);
+      setSearching(false);
+      return;
+    }
+
+    const controller = new AbortController();
+    setSearching(true);
+    setError(null);
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const {ok, data, error: fetchErr} = await fetchJsonSafe<{tracks?: BingoTrack[]}>(
+          `/api/deezer/search?type=track&q=${encodeURIComponent(q)}`,
+          {signal: controller.signal}
+        );
+        if (!ok || !data) throw new Error(fetchErr || 'Erreur Deezer');
+        setResults(Array.isArray(data.tracks) ? data.tracks : []);
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        setError(err instanceof Error ? err.message : 'Erreur de recherche.');
+      } finally {
+        if (!controller.signal.aborted) {
+          setSearching(false);
+        }
+      }
+    }, 300);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query]);
 
   const addTrack = (track: BingoTrack) => {
     if (draftTracks.some((t) => t.id === track.id)) return;
@@ -79,25 +137,28 @@ export const PlaylistBuilderView: React.FC<PlaylistBuilderViewProps> = ({
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
         {/* Search Tracks */}
         <div className="lg:col-span-7 disco-card rounded-3xl p-4 sm:p-5 space-y-4 min-w-0">
-          <form onSubmit={handleSearch} className="flex gap-2">
-            <div className="relative flex-1 min-w-0">
-              <Search className="w-4 h-4 text-[#6B7280] dark:text-[#9CA3AF] absolute left-3.5 top-1/2 -translate-y-1/2" />
-              <input
-                type="text"
-                value={query}
-                onChange={(e) => setQuery(e.target.value)}
-                placeholder="Titre ou artiste sur Deezer…"
-                className="w-full min-h-[46px] pl-10 pr-3 sm:pr-4 rounded-xl bg-[#F4F5F7] dark:bg-[#101218] border border-black/10 dark:border-white/10 text-sm text-[#111318] dark:text-[#F5F4F0] placeholder:text-[#6B7280] dark:placeholder:text-[#6B7280] focus:outline-none focus:border-[#10B981]"
-              />
-            </div>
-            <button
-              type="submit"
-              disabled={searching || !query.trim()}
-              className="min-h-[46px] px-3.5 sm:px-5 rounded-xl bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-white text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-            >
-              {searching ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Chercher'}
-            </button>
-          </form>
+          <div className="relative">
+            <Search className="w-4 h-4 text-[#6B7280] dark:text-[#9CA3AF] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            <input
+              type="text"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+              placeholder="Titre ou artiste sur Deezer…"
+              className="w-full min-h-[46px] pl-10 pr-10 rounded-xl bg-[#F4F5F7] dark:bg-[#101218] border border-black/10 dark:border-white/10 text-sm text-[#111318] dark:text-[#F5F4F0] placeholder:text-[#6B7280] dark:placeholder:text-[#6B7280] focus:outline-none focus:border-[#10B981]"
+            />
+            {searching ? (
+              <Loader2 className="w-4 h-4 text-[#10B981] animate-spin absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+            ) : query ? (
+              <button
+                type="button"
+                onClick={() => setQuery('')}
+                aria-label="Effacer la recherche"
+                className="h-7 w-7 rounded-lg flex items-center justify-center text-[#6B7280] hover:text-[#111318] dark:hover:text-white absolute right-2 top-1/2 -translate-y-1/2 cursor-pointer"
+              >
+                <X className="w-4 h-4" />
+              </button>
+            ) : null}
+          </div>
 
           {error && <p className="text-xs text-red-600 dark:text-red-400">{error}</p>}
 
@@ -204,7 +265,7 @@ export const PlaylistBuilderView: React.FC<PlaylistBuilderViewProps> = ({
           <button
             type="submit"
             disabled={!title.trim() || draftTracks.length < 12}
-            className="w-full min-h-[48px] inline-flex items-center justify-center gap-2 rounded-2xl bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-sm font-semibold text-white transition-colors cursor-pointer"
+            className="w-full min-h-[42px] sm:min-h-[46px] inline-flex items-center justify-center gap-2 rounded-xl sm:rounded-2xl bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-sm font-semibold text-white transition-colors cursor-pointer"
           >
             <Save className="w-4 h-4" />
             Enregistrer la playlist
@@ -238,28 +299,91 @@ export const PlaylistBuilderView: React.FC<PlaylistBuilderViewProps> = ({
                   </div>
                 </div>
 
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => onPlayCustomPlaylist(pl.id)}
-                    className="flex-1 min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-semibold transition-colors cursor-pointer"
-                  >
-                    <Play className="w-3.5 h-3.5" />
-                    Jouer
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => onDeletePlaylist(pl.id)}
-                    aria-label={`Supprimer ${pl.title}`}
-                    className="min-h-[44px] min-w-[44px] flex items-center justify-center rounded-xl bg-[#F4F5F7] dark:bg-[#1E212B] hover:bg-red-50 dark:hover:bg-red-950/50 text-[#5B606E] dark:text-[#9CA3AF] hover:text-red-600 dark:hover:text-red-400 transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="w-4 h-4" />
-                  </button>
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => onPlayCustomPlaylist(pl.id)}
+                      className="flex-1 min-h-[38px] sm:min-h-[40px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-semibold transition-colors cursor-pointer"
+                    >
+                      <Play className="w-3.5 h-3.5" />
+                      Jouer
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => onDeletePlaylist(pl.id)}
+                      aria-label={`Supprimer ${pl.title}`}
+                      className="min-h-[38px] min-w-[38px] sm:min-h-[40px] sm:min-w-[40px] flex items-center justify-center rounded-xl bg-[#F4F5F7] dark:bg-[#1E212B] hover:bg-red-50 dark:hover:bg-red-950/50 text-[#5B606E] dark:text-[#9CA3AF] hover:text-red-600 dark:hover:text-red-400 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-4 h-4" />
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-3 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => handleCopyShareLink(pl)}
+                      className="min-h-[34px] px-2 rounded-xl bg-[#F4F5F7] dark:bg-[#1E212B] hover:bg-[#E7E9EE] dark:hover:bg-[#282C38] text-[11px] font-semibold text-[#111318] dark:text-[#F5F4F0] inline-flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                    >
+                      {copiedId === pl.id ? (
+                        <>
+                          <Check className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
+                          Copié
+                        </>
+                      ) : (
+                        <>
+                          <Link2 className="w-3.5 h-3.5 text-[#6366F1] shrink-0" />
+                          Lien
+                        </>
+                      )}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPrintTarget(pl)}
+                      className="min-h-[34px] px-2 rounded-xl bg-[#F4F5F7] dark:bg-[#1E212B] hover:bg-[#E7E9EE] dark:hover:bg-[#282C38] text-[11px] font-semibold text-[#111318] dark:text-[#F5F4F0] inline-flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                    >
+                      <Printer className="w-3.5 h-3.5 text-[#10B981] shrink-0" />
+                      Papier
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setStoryTarget(pl)}
+                      className="min-h-[34px] px-2 rounded-xl bg-[#F4F5F7] dark:bg-[#1E212B] hover:bg-[#E7E9EE] dark:hover:bg-[#282C38] text-[11px] font-semibold text-[#111318] dark:text-[#F5F4F0] inline-flex items-center justify-center gap-1 transition-colors cursor-pointer"
+                    >
+                      <Camera className="w-3.5 h-3.5 text-[#6366F1] shrink-0" />
+                      Story
+                    </button>
+                  </div>
                 </div>
               </div>
             ))}
           </div>
         </section>
+      )}
+
+      {printTarget && (
+        <Suspense fallback={null}>
+          <PrintableCardsModal
+            title={printTarget.title}
+            tracks={printTarget.tracks}
+            onClose={() => setPrintTarget(null)}
+          />
+        </Suspense>
+      )}
+
+      {storyTarget && (
+        <Suspense fallback={null}>
+          <InstaStoryModal
+            mode="playlist"
+            playlistTitle={storyTarget.title}
+            shareUrl={encodeSharedPlaylistUrl(
+              storyTarget.title,
+              storyTarget.tracks.map((t) => t.id)
+            )}
+            tracks={storyTarget.tracks}
+            onClose={() => setStoryTarget(null)}
+          />
+        </Suspense>
       )}
     </div>
   );

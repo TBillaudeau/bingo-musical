@@ -1,60 +1,182 @@
-import React, {useEffect, useRef, useState} from 'react';
+import React, {useCallback, useEffect, useRef, useState} from 'react';
 import {
   Disc3,
   Eye,
   EyeOff,
   Pause,
   Play,
+  Repeat,
   RotateCcw,
   SkipForward,
   Volume2,
   VolumeX,
 } from 'lucide-react';
 import {useAudioPreview} from '../context/AudioPreviewContext.tsx';
-import type {BingoTrack} from '../types/bingo.ts';
+import {useWakeLock} from '../hooks/useWakeLock.ts';
+import type {BingoTrack, ClipDurationSec} from '../types/bingo.ts';
 import {apiUrl} from '../utils/api.ts';
 import {playDrawSound} from '../utils/soundFx.ts';
+
+export interface DJPlaybackSnapshot {
+  isPlaying: boolean;
+  currentTime: number;
+  duration: number;
+  countdownSec: number | null;
+}
 
 interface DJDeckPlayerProps {
   currentTrack: BingoTrack | null;
   isHost: boolean;
+  isFinished?: boolean;
   blindMode: boolean;
   revealed: boolean;
   playerAudioEnabled: boolean;
   remotePlaying: boolean;
   drawnCount: number;
   totalPoolCount: number;
+  clipDurationSec?: ClipDurationSec;
+  autoRevealLastSec?: boolean;
   onDrawNext: () => void;
   onToggleReveal: (revealed: boolean) => void;
   onSyncAudio: (playing: boolean) => void;
+  onPlaybackStateChange?: (snapshot: DJPlaybackSnapshot) => void;
 }
+
+const CLIP_DURATIONS: ClipDurationSec[] = [10, 15, 20, 30];
 
 export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
   currentTrack,
   isHost,
+  isFinished = false,
   blindMode,
   revealed,
   playerAudioEnabled,
   remotePlaying,
   drawnCount,
   totalPoolCount,
+  clipDurationSec = 30,
+  autoRevealLastSec = true,
   onDrawNext,
   onToggleReveal,
   onSyncAudio,
+  onPlaybackStateChange,
 }) => {
   const {stopPreview} = useAudioPreview();
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const playAttemptIdRef = useRef(0);
   const usingProxyRef = useRef(false);
+  const autoNextIntervalRef = useRef<number | null>(null);
+  const fadeRafRef = useRef<number | null>(null);
+  const clipEndedForTrackRef = useRef(false);
+  const autoRevealedTrackRef = useRef(false);
+  const onDrawNextRef = useRef(onDrawNext);
+  onDrawNextRef.current = onDrawNext;
+  const onToggleRevealRef = useRef(onToggleReveal);
+  onToggleRevealRef.current = onToggleReveal;
+
   const [isPlaying, setIsPlaying] = useState(false);
   const [currentTime, setCurrentTime] = useState(0);
   const [duration, setDuration] = useState(30);
+  const [activeClipDuration, setActiveClipDuration] = useState<ClipDurationSec>(clipDurationSec);
   const [volume, setVolume] = useState(0.85);
   const [muted, setMuted] = useState(false);
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [audioError, setAudioError] = useState(false);
   const [coverFailed, setCoverFailed] = useState(false);
+  const [autoNext, setAutoNext] = useState(true);
+  const [countdownSec, setCountdownSec] = useState<number | null>(null);
   const [localListenEnabled, setLocalListenEnabled] = useState(isHost || playerAudioEnabled);
+
+  const targetVolumeRef = useRef(0.85);
+  targetVolumeRef.current = muted ? 0 : volume;
+
+  // Keep mobile screen awake while DJ music or auto-next countdown is active
+  useWakeLock((isHost || localListenEnabled) && (isPlaying || countdownSec !== null));
+
+  const cancelFade = useCallback(() => {
+    if (fadeRafRef.current !== null) {
+      window.cancelAnimationFrame(fadeRafRef.current);
+      fadeRafRef.current = null;
+    }
+  }, []);
+
+  const runFadeIn = useCallback(
+    (durationMs = 380) => {
+      const audio = audioRef.current;
+      if (!audio) return;
+      cancelFade();
+      const target = targetVolumeRef.current;
+      if (target <= 0) {
+        audio.volume = 0;
+        return;
+      }
+      const startTime = performance.now();
+      try {
+        audio.volume = 0.02;
+      } catch {
+        return;
+      }
+      const step = (now: number) => {
+        const el = audioRef.current;
+        if (!el || el.paused) {
+          fadeRafRef.current = null;
+          return;
+        }
+        const progress = Math.min(1, (now - startTime) / durationMs);
+        // Smooth ease-out curve
+        const eased = 1 - Math.pow(1 - progress, 2);
+        try {
+          el.volume = Math.min(1, Math.max(0, targetVolumeRef.current * eased));
+        } catch {
+          fadeRafRef.current = null;
+          return;
+        }
+        if (progress < 1) {
+          fadeRafRef.current = window.requestAnimationFrame(step);
+        } else {
+          fadeRafRef.current = null;
+        }
+      };
+      fadeRafRef.current = window.requestAnimationFrame(step);
+    },
+    [cancelFade]
+  );
+
+  useEffect(() => {
+    setActiveClipDuration(clipDurationSec);
+  }, [clipDurationSec]);
+
+  useEffect(() => () => cancelFade(), [cancelFade]);
+
+  const cancelAutoNext = useCallback(() => {
+    if (autoNextIntervalRef.current !== null) {
+      window.clearInterval(autoNextIntervalRef.current);
+      autoNextIntervalRef.current = null;
+    }
+    setCountdownSec(null);
+  }, []);
+
+  const scheduleAutoNext = useCallback(
+    (seconds = 3) => {
+      cancelAutoNext();
+      let remaining = Math.max(1, Math.round(seconds));
+      setCountdownSec(remaining);
+      autoNextIntervalRef.current = window.setInterval(() => {
+        remaining -= 1;
+        if (remaining <= 0) {
+          if (autoNextIntervalRef.current !== null) {
+            window.clearInterval(autoNextIntervalRef.current);
+            autoNextIntervalRef.current = null;
+          }
+          setCountdownSec(null);
+          onDrawNextRef.current();
+        } else {
+          setCountdownSec(remaining);
+        }
+      }, 1000);
+    },
+    [cancelAutoNext]
+  );
 
   useEffect(() => {
     if (isHost) {
@@ -62,8 +184,28 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
     }
   }, [isHost]);
 
+  useEffect(() => {
+    if (!autoNext || isFinished) {
+      cancelAutoNext();
+    }
+  }, [autoNext, isFinished, cancelAutoNext]);
+
+  useEffect(() => () => cancelAutoNext(), [cancelAutoNext]);
+
   const canPlayHere = isHost || (playerAudioEnabled && localListenEnabled);
+  const canAutoAdvance = isHost && autoNext && !isFinished && drawnCount < totalPoolCount;
   const showTrackDetails = !blindMode || revealed;
+  const effectiveDuration = Math.min(duration || 30, activeClipDuration);
+  const advancingNext = countdownSec !== null;
+
+  useEffect(() => {
+    onPlaybackStateChange?.({
+      isPlaying,
+      currentTime,
+      duration: effectiveDuration,
+      countdownSec,
+    });
+  }, [isPlaying, currentTime, effectiveDuration, countdownSec, onPlaybackStateChange]);
 
   const loadTrackSource = (track: BingoTrack, useProxy: boolean, shouldPlay: boolean) => {
     const audio = audioRef.current;
@@ -114,6 +256,9 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
   };
 
   useEffect(() => {
+    cancelAutoNext();
+    clipEndedForTrackRef.current = false;
+    autoRevealedTrackRef.current = false;
     setCoverFailed(false);
     setAudioError(false);
     setCurrentTime(0);
@@ -161,14 +306,16 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
   }, [remotePlaying, canPlayHere, isHost, currentTrack?.id, stopPreview]);
 
   useEffect(() => {
+    cancelFade();
     if (audioRef.current) {
       audioRef.current.volume = muted ? 0 : volume;
     }
-  }, [volume, muted]);
+  }, [volume, muted, cancelFade]);
 
   const handleTogglePlay = () => {
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
+    cancelAutoNext();
 
     if (!audio.paused && !audio.ended) {
       playAttemptIdRef.current += 1;
@@ -220,6 +367,7 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
   const handleReplay = () => {
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
+    cancelAutoNext();
     stopPreview();
     if (audio.error || audio.readyState === 0 || !audio.src) {
       loadTrackSource(currentTrack, true, true);
@@ -248,6 +396,7 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
 
   const handleSeek = (e: React.ChangeEvent<HTMLInputElement>) => {
     const val = Number(e.target.value);
+    cancelAutoNext();
     if (audioRef.current) {
       audioRef.current.currentTime = val;
       setCurrentTime(val);
@@ -259,7 +408,87 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
     return `0:${s.toString().padStart(2, '0')}`;
   };
 
-  const progressPct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
+  const handleTogglePlayRef = useRef(handleTogglePlay);
+  handleTogglePlayRef.current = handleTogglePlay;
+  const handleReplayRef = useRef(handleReplay);
+  handleReplayRef.current = handleReplay;
+
+  // Lock screen & Bluetooth speaker controls (MediaSession API, spoiler-free in Blind Test)
+  useEffect(() => {
+    if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
+    const ms = navigator.mediaSession;
+    if (!currentTrack || !canPlayHere) {
+      try {
+        ms.playbackState = 'none';
+      } catch {
+        // Ignore
+      }
+      return;
+    }
+
+    try {
+      if (typeof MediaMetadata !== 'undefined') {
+        const title = showTrackDetails
+          ? currentTrack.titleShort
+          : `Morceau mystère #${Math.max(1, drawnCount)}`;
+        const artist = showTrackDetails ? currentTrack.artist : 'ChronoBingo · Blind Test';
+        const artworkSrc = showTrackDetails
+          ? currentTrack.coverBig || currentTrack.cover || '/pwa-512x512.png'
+          : '/pwa-512x512.png';
+        ms.metadata = new MediaMetadata({
+          title,
+          artist,
+          album: 'ChronoBingo',
+          artwork: [{src: artworkSrc, sizes: '512x512', type: 'image/png'}],
+        });
+      }
+      ms.playbackState = isPlaying ? 'playing' : 'paused';
+      ms.setActionHandler('play', () => {
+        if (audioRef.current?.paused) handleTogglePlayRef.current();
+      });
+      ms.setActionHandler('pause', () => {
+        if (audioRef.current && !audioRef.current.paused) handleTogglePlayRef.current();
+      });
+      ms.setActionHandler('previoustrack', () => {
+        handleReplayRef.current();
+      });
+      ms.setActionHandler(
+        'nexttrack',
+        isHost && !isFinished && drawnCount < totalPoolCount
+          ? () => {
+              cancelAutoNext();
+              onDrawNextRef.current();
+            }
+          : null
+      );
+    } catch {
+      // Ignore partial MediaSession implementations
+    }
+
+    return () => {
+      try {
+        ms.setActionHandler('play', null);
+        ms.setActionHandler('pause', null);
+        ms.setActionHandler('previoustrack', null);
+        ms.setActionHandler('nexttrack', null);
+      } catch {
+        // Ignore
+      }
+    };
+  }, [
+    currentTrack,
+    canPlayHere,
+    showTrackDetails,
+    drawnCount,
+    isPlaying,
+    isHost,
+    isFinished,
+    totalPoolCount,
+    cancelAutoNext,
+  ]);
+
+  const progressPct =
+    effectiveDuration > 0 ? Math.min(100, (currentTime / effectiveDuration) * 100) : 0;
 
   return (
     <section
@@ -274,19 +503,72 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
           setIsPlaying(true);
           setAutoplayBlocked(false);
           setAudioError(false);
+          runFadeIn(380);
         }}
-        onPause={() => setIsPlaying(false)}
+        onPause={() => {
+          cancelFade();
+          setIsPlaying(false);
+        }}
         onTimeUpdate={() => {
-          if (audioRef.current) {
-            setCurrentTime(audioRef.current.currentTime);
-            if (Number.isFinite(audioRef.current.duration) && audioRef.current.duration > 0) {
-              setDuration(audioRef.current.duration);
+          const audio = audioRef.current;
+          if (!audio) return;
+          const cur = audio.currentTime;
+          setCurrentTime(cur);
+          const rawDur =
+            Number.isFinite(audio.duration) && audio.duration > 0 ? audio.duration : 30;
+          setDuration(rawDur);
+          const capDur = Math.min(rawDur, activeClipDuration);
+          const remaining = capDur - cur;
+
+          // Smooth fade-out during the final 0.65 seconds of a clip
+          if (remaining > 0 && remaining <= 0.65 && targetVolumeRef.current > 0 && fadeRafRef.current === null) {
+            const factor = Math.max(0.04, remaining / 0.65);
+            try {
+              audio.volume = Math.min(1, Math.max(0, targetVolumeRef.current * factor));
+            } catch {
+              // Ignore
+            }
+          }
+
+          // Automatic title reveal in Blind Test during final 5 seconds
+          if (
+            isHost &&
+            blindMode &&
+            autoRevealLastSec &&
+            !revealed &&
+            !autoRevealedTrackRef.current &&
+            capDur >= 10 &&
+            remaining <= 5
+          ) {
+            autoRevealedTrackRef.current = true;
+            onToggleRevealRef.current(true);
+          }
+
+          // Enforce chosen clip duration (10s / 15s / 20s / 30s)
+          if (
+            activeClipDuration < 30 &&
+            cur >= capDur - 0.15 &&
+            !clipEndedForTrackRef.current
+          ) {
+            clipEndedForTrackRef.current = true;
+            audio.pause();
+            setIsPlaying(false);
+            if (canAutoAdvance) {
+              scheduleAutoNext(3);
+            } else if (isHost) {
+              onSyncAudio(false);
             }
           }
         }}
         onEnded={() => {
+          if (clipEndedForTrackRef.current) return;
+          clipEndedForTrackRef.current = true;
           setIsPlaying(false);
-          if (isHost) onSyncAudio(false);
+          if (canAutoAdvance) {
+            scheduleAutoNext(3);
+          } else if (isHost) {
+            onSyncAudio(false);
+          }
         }}
         onError={() => {
           if (currentTrack && currentTrack.id > 0 && !usingProxyRef.current) {
@@ -295,6 +577,9 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
           }
           setAudioError(true);
           setIsPlaying(false);
+          if (canAutoAdvance) {
+            scheduleAutoNext(2);
+          }
         }}
       />
 
@@ -315,6 +600,7 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
               <img
                 src={currentTrack.coverBig || currentTrack.cover}
                 alt={`Pochette de ${currentTrack.titleShort}`}
+                decoding="async"
                 referrerPolicy="no-referrer"
                 onError={() => setCoverFailed(true)}
                 className="h-full w-full object-cover"
@@ -351,7 +637,15 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
                 Titre {drawnCount}/{totalPoolCount}
               </span>
               <span aria-hidden="true">·</span>
-              <span>{isPlaying ? 'En lecture' : currentTrack ? 'En pause' : 'Prêt'}</span>
+              <span className={advancingNext ? 'text-emerald-300 font-semibold' : ''}>
+                {advancingNext
+                  ? `Suivant dans ${countdownSec} s…`
+                  : isPlaying
+                    ? 'En lecture'
+                    : currentTrack
+                      ? 'En pause'
+                      : 'Prêt'}
+              </span>
             </div>
 
             {currentTrack ? (
@@ -388,23 +682,44 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
         {/* Host Primary Actions */}
         {isHost ? (
           <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
+            <button
+              type="button"
+              onClick={() => setAutoNext((v) => !v)}
+              aria-pressed={autoNext}
+              title={
+                autoNext
+                  ? 'Enchaînement automatique activé'
+                  : 'Enchaînement automatique désactivé'
+              }
+              className={`min-h-[36px] sm:min-h-[42px] inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                autoNext
+                  ? 'border-emerald-400/40 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/25'
+                  : 'border-white/15 bg-white/10 text-[#9CA3AF] hover:bg-white/15 hover:text-white'
+              }`}
+            >
+              <Repeat className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+              <span>Auto</span>
+            </button>
             {blindMode && currentTrack && (
               <button
                 type="button"
                 onClick={() => onToggleReveal(!revealed)}
-                className="min-h-[44px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl border border-white/15 bg-white/10 hover:bg-white/15 text-xs sm:text-sm font-medium text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[36px] sm:min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-xl border border-white/15 bg-white/10 hover:bg-white/15 text-xs sm:text-sm font-medium text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                {revealed ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
+                {revealed ? <EyeOff className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Eye className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
                 {revealed ? 'Masquer' : 'Révéler'}
               </button>
             )}
             <button
               type="button"
-              onClick={onDrawNext}
+              onClick={() => {
+                cancelAutoNext();
+                onDrawNext();
+              }}
               disabled={drawnCount >= totalPoolCount}
-              className="min-h-[44px] flex-1 sm:flex-none inline-flex items-center justify-center gap-2 px-4 sm:px-5 py-2.5 rounded-xl bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-xs sm:text-sm font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98]"
+              className="min-h-[36px] sm:min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3.5 sm:px-5 py-1.5 sm:py-2 rounded-xl bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-xs sm:text-sm font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98]"
             >
-              <SkipForward className="w-4 h-4 shrink-0" />
+              <SkipForward className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
               {drawnCount === 0 ? 'Tirer le 1er titre' : 'Morceau suivant'}
             </button>
           </div>
@@ -423,7 +738,7 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
                   setIsPlaying(false);
                 }
               }}
-              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2 rounded-xl border border-white/15 bg-white/10 hover:bg-white/15 text-sm font-medium text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[36px] sm:min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-xl border border-white/15 bg-white/10 hover:bg-white/15 text-xs sm:text-sm font-medium text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {localListenEnabled ? (
                 <>
@@ -465,7 +780,10 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
               {isHost && (
                 <button
                   type="button"
-                  onClick={onDrawNext}
+                  onClick={() => {
+                    cancelAutoNext();
+                    onDrawNext();
+                  }}
                   className="underline font-medium whitespace-nowrap cursor-pointer"
                 >
                   Passer au suivant
@@ -474,28 +792,46 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
             </div>
           )}
 
+          {countdownSec !== null && (
+            <div className="flex items-center justify-between gap-2.5 rounded-xl bg-emerald-500/15 border border-emerald-400/35 px-3.5 py-2 text-xs text-emerald-100">
+              <span className="font-semibold tabular-nums">
+                Prochain morceau dans {countdownSec} s…
+              </span>
+              <button
+                type="button"
+                onClick={cancelAutoNext}
+                className="underline font-semibold text-white hover:text-emerald-200 whitespace-nowrap cursor-pointer"
+              >
+                Annuler
+              </button>
+            </div>
+          )}
+
           <div className="flex items-center gap-2 sm:gap-3">
             <button
               type="button"
               onClick={handleTogglePlay}
               aria-label={isPlaying ? 'Mettre en pause' : 'Lire l’extrait'}
-              className="min-h-[42px] min-w-[42px] sm:min-h-[44px] sm:min-w-[44px] rounded-xl bg-white text-[#14161B] hover:bg-gray-100 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+              className="h-9 w-9 sm:h-11 sm:w-11 rounded-xl bg-white text-[#14161B] hover:bg-gray-100 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
             >
-              {isPlaying ? <Pause className="w-5 h-5" /> : <Play className="w-5 h-5 ml-0.5" />}
+              {isPlaying ? <Pause className="w-4 h-4 sm:w-5 sm:h-5" /> : <Play className="w-4 h-4 sm:w-5 sm:h-5 ml-0.5" />}
             </button>
 
             <button
               type="button"
-              onClick={handleReplay}
+              onClick={() => {
+                clipEndedForTrackRef.current = false;
+                handleReplay();
+              }}
               aria-label="Réécouter depuis le début"
-              className="min-h-[42px] min-w-[42px] sm:min-h-[44px] sm:min-w-[44px] rounded-xl bg-white/10 hover:bg-white/15 text-white flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+              className="h-9 w-9 sm:h-11 sm:w-11 rounded-xl bg-white/10 hover:bg-white/15 text-white flex items-center justify-center transition-colors shrink-0 cursor-pointer"
             >
-              <RotateCcw className="w-4 h-4" />
+              <RotateCcw className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
             </button>
 
             <div className="flex-1 flex items-center gap-2 sm:gap-2.5 min-w-0">
               <span className="text-[11px] sm:text-xs font-mono tabular-nums text-[#9CA3AF] w-8 sm:w-9 text-right shrink-0">
-                {formatSeconds(currentTime)}
+                {formatSeconds(Math.min(currentTime, effectiveDuration))}
               </span>
               <div className="relative flex-1 flex items-center h-6 min-w-[48px]">
                 <div className="w-full h-1.5 rounded-full bg-white/15 overflow-hidden">
@@ -507,18 +843,44 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
                 <input
                   type="range"
                   min={0}
-                  max={duration || 30}
+                  max={effectiveDuration || 30}
                   step={0.1}
-                  value={currentTime}
+                  value={Math.min(currentTime, effectiveDuration)}
                   onChange={handleSeek}
                   aria-label="Position dans l'extrait"
                   className="absolute inset-0 w-full opacity-0 cursor-pointer"
                 />
               </div>
               <span className="text-[11px] sm:text-xs font-mono tabular-nums text-[#9CA3AF] w-8 sm:w-9 shrink-0">
-                {formatSeconds(duration)}
+                {formatSeconds(effectiveDuration)}
               </span>
             </div>
+
+            {isHost && (
+              <div
+                className="hidden md:flex items-center gap-0.5 p-0.5 rounded-lg bg-white/10 shrink-0"
+                role="group"
+                aria-label="Durée d'extrait"
+              >
+                {CLIP_DURATIONS.map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    onClick={() => {
+                      clipEndedForTrackRef.current = false;
+                      setActiveClipDuration(sec);
+                    }}
+                    className={`px-2 py-1 rounded-md font-mono text-[11px] font-semibold transition-colors cursor-pointer ${
+                      activeClipDuration === sec
+                        ? 'bg-[#059669] text-white'
+                        : 'text-[#B4B8C2] hover:text-white'
+                    }`}
+                  >
+                    {sec}s
+                  </button>
+                ))}
+              </div>
+            )}
 
             <div className="hidden sm:flex items-center gap-2 shrink-0">
               <button

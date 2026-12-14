@@ -17,7 +17,7 @@ import {
 } from 'lucide-react';
 import {useAudioPreview} from '../context/AudioPreviewContext.tsx';
 import type {BingoTrack, GridSize} from '../types/bingo.ts';
-import {apiUrl} from '../utils/api.ts';
+import {fetchJsonSafe} from '../utils/api.ts';
 import {shuffleArray} from '../utils/bingoLogic.ts';
 import {PlayableCover} from './PlayableCover.tsx';
 
@@ -188,23 +188,43 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
     onChangeCells(next);
   };
 
-  const handleSearchDeezer = async (e: React.FormEvent) => {
-    e.preventDefault();
+  useEffect(() => {
+    if (pickerTab !== 'deezer') return;
     const q = query.trim();
-    if (!q) return;
+    if (q.length < 2) {
+      setSearchResults([]);
+      setSearchError(null);
+      setSearching(false);
+      return;
+    }
+
+    const controller = new AbortController();
     setSearching(true);
     setSearchError(null);
-    try {
-      const res = await fetch(apiUrl(`/api/deezer/search?type=track&q=${encodeURIComponent(q)}`));
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Erreur Deezer');
-      setSearchResults(Array.isArray(data.tracks) ? data.tracks : []);
-    } catch (err) {
-      setSearchError(err instanceof Error ? err.message : 'Recherche impossible.');
-    } finally {
-      setSearching(false);
-    }
-  };
+
+    const timer = window.setTimeout(async () => {
+      try {
+        const {ok, data, error} = await fetchJsonSafe<{tracks?: BingoTrack[]}>(
+          `/api/deezer/search?type=track&q=${encodeURIComponent(q)}`,
+          {signal: controller.signal}
+        );
+        if (!ok || !data) throw new Error(error || 'Erreur Deezer');
+        setSearchResults(Array.isArray(data.tracks) ? data.tracks : []);
+      } catch (err) {
+        if (err instanceof Error && err.name === 'AbortError') return;
+        setSearchError(err instanceof Error ? err.message : 'Recherche impossible.');
+      } finally {
+        if (!controller.signal.aborted) {
+          setSearching(false);
+        }
+      }
+    }, 300);
+
+    return () => {
+      window.clearTimeout(timer);
+      controller.abort();
+    };
+  }, [query, pickerTab]);
 
   const gridColsClass =
     gridSize === 3
@@ -241,7 +261,7 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
               setSwapSource(null);
             }}
             disabled={filledCount < 1}
-            className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 rounded-xl border text-xs font-semibold transition-colors cursor-pointer disabled:opacity-40 ${
+            className={`min-h-[36px] sm:min-h-[40px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 rounded-xl border text-xs font-semibold transition-colors cursor-pointer disabled:opacity-40 ${
               swapMode
                 ? 'bg-[#6366F1] text-white border-[#6366F1]'
                 : 'bg-white dark:bg-[#1E212B] text-[#111318] dark:text-[#F5F4F0] border-black/10 dark:border-white/10 hover:border-black/25 dark:hover:border-white/25'
@@ -255,7 +275,7 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
             type="button"
             onClick={handleShufflePlaced}
             disabled={filledCount < 2}
-            className="min-h-[40px] inline-flex items-center gap-1.5 px-3 rounded-xl bg-white dark:bg-[#1E212B] border border-black/10 dark:border-white/10 hover:border-black/25 dark:hover:border-white/25 text-xs font-semibold text-[#111318] dark:text-[#F5F4F0] disabled:opacity-40 transition-colors cursor-pointer"
+            className="min-h-[36px] sm:min-h-[40px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 rounded-xl bg-white dark:bg-[#1E212B] border border-black/10 dark:border-white/10 hover:border-black/25 dark:hover:border-white/25 text-xs font-semibold text-[#111318] dark:text-[#F5F4F0] disabled:opacity-40 transition-colors cursor-pointer"
           >
             <Shuffle className="w-3.5 h-3.5" />
             Mélanger
@@ -265,7 +285,7 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
             <button
               type="button"
               onClick={handleAutoFill}
-              className="min-h-[40px] inline-flex items-center gap-1.5 px-3 rounded-xl bg-[#6366F1] hover:bg-[#4F46E5] text-xs font-semibold text-white transition-colors cursor-pointer"
+              className="min-h-[36px] sm:min-h-[40px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 rounded-xl bg-[#6366F1] hover:bg-[#4F46E5] text-xs font-semibold text-white transition-colors cursor-pointer"
             >
               <Wand2 className="w-3.5 h-3.5" />
               Compléter
@@ -433,12 +453,12 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
             type="button"
             disabled={!isComplete || submitting}
             onClick={onSubmit}
-            className="mt-5 w-full min-h-[52px] inline-flex items-center justify-center gap-2 rounded-2xl bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-white font-display font-bold text-base transition-colors cursor-pointer active:scale-[0.98]"
+            className="mt-4 sm:mt-5 w-full min-h-[44px] sm:min-h-[50px] inline-flex items-center justify-center gap-2 rounded-xl sm:rounded-2xl bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-white font-display font-bold text-sm sm:text-base transition-colors cursor-pointer active:scale-[0.98]"
           >
             {submitting ? (
-              <Loader2 className="w-5 h-5 animate-spin" />
+              <Loader2 className="w-4 h-4 sm:w-5 sm:h-5 animate-spin" />
             ) : (
-              <Check className="w-5 h-5" />
+              <Check className="w-4 h-4 sm:w-5 sm:h-5" />
             )}
             {submitLabel}
           </button>
@@ -548,26 +568,29 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
               </div>
 
               {pickerTab === 'deezer' && (
-                <form onSubmit={handleSearchDeezer} className="flex gap-2">
-                  <div className="relative flex-1 min-w-0">
-                    <Search className="w-4 h-4 text-[#6B7280] dark:text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2" />
-                    <input
-                      ref={searchInputRef}
-                      type="text"
-                      value={query}
-                      onChange={(e) => setQuery(e.target.value)}
-                      placeholder="Titre ou artiste sur Deezer…"
-                      className="w-full min-h-[44px] pl-9 pr-3 rounded-xl bg-[#F4F5F7] dark:bg-[#101218] border border-black/10 dark:border-white/10 text-sm text-[#111318] dark:text-[#F5F4F0] placeholder:text-[#6B7280] focus:outline-none focus:border-[#10B981]"
-                    />
-                  </div>
-                  <button
-                    type="submit"
-                    disabled={searching || !query.trim()}
-                    className="min-h-[44px] px-3.5 sm:px-4 rounded-xl bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    {searching ? <Loader2 className="w-4 h-4 animate-spin" /> : 'Chercher'}
-                  </button>
-                </form>
+                <div className="relative">
+                  <Search className="w-4 h-4 text-[#6B7280] dark:text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  <input
+                    ref={searchInputRef}
+                    type="text"
+                    value={query}
+                    onChange={(e) => setQuery(e.target.value)}
+                    placeholder="Titre ou artiste sur Deezer…"
+                    className="w-full min-h-[44px] pl-9 pr-10 rounded-xl bg-[#F4F5F7] dark:bg-[#101218] border border-black/10 dark:border-white/10 text-sm text-[#111318] dark:text-[#F5F4F0] placeholder:text-[#6B7280] focus:outline-none focus:border-[#10B981]"
+                  />
+                  {searching ? (
+                    <Loader2 className="w-4 h-4 text-[#10B981] animate-spin absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                  ) : query ? (
+                    <button
+                      type="button"
+                      onClick={() => setQuery('')}
+                      aria-label="Effacer la recherche"
+                      className="h-7 w-7 rounded-lg flex items-center justify-center text-[#6B7280] hover:text-[#111318] dark:hover:text-white absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
+                    >
+                      <X className="w-4 h-4" />
+                    </button>
+                  ) : null}
+                </div>
               )}
 
               {searchError && (

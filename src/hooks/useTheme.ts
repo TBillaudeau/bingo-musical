@@ -2,45 +2,81 @@ import {useCallback, useEffect, useState} from 'react';
 
 export type ThemeMode = 'light' | 'dark';
 
-const THEME_KEY = 'bingobeat_theme_v1';
+const THEME_OVERRIDE_KEY = 'chronobingo_theme_override';
 
-function getInitialTheme(): ThemeMode {
+function getSystemTheme(): ThemeMode {
   if (typeof window === 'undefined') return 'light';
+  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+}
+
+function getSavedOverride(): ThemeMode | null {
+  if (typeof window === 'undefined') return null;
   try {
-    const saved = localStorage.getItem(THEME_KEY);
+    const saved = localStorage.getItem(THEME_OVERRIDE_KEY);
     if (saved === 'dark' || saved === 'light') return saved;
   } catch {
     // Ignore storage issues
   }
-  return window.matchMedia?.('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';
+  return null;
+}
+
+function applyThemeToDocument(theme: ThemeMode): void {
+  if (typeof document === 'undefined') return;
+  const isDark = theme === 'dark';
+  const bg = isDark ? '#0D0A1C' : '#F7F3FB';
+  const root = document.documentElement;
+  root.classList.toggle('dark', isDark);
+  root.style.backgroundColor = bg;
+  root.style.colorScheme = isDark ? 'dark' : 'light';
+  if (document.body) {
+    document.body.style.backgroundColor = bg;
+  }
+
+  const metaTheme =
+    document.getElementById('theme-color-meta') ??
+    document.querySelector('meta[name="theme-color"]');
+  if (metaTheme) {
+    metaTheme.setAttribute('content', bg);
+  }
 }
 
 export function useTheme() {
-  const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+  const [override, setOverride] = useState<ThemeMode | null>(getSavedOverride);
+  const [systemTheme, setSystemTheme] = useState<ThemeMode>(getSystemTheme);
+
+  const theme: ThemeMode = override ?? systemTheme;
+
+  // Follow phone/OS light & dark mode changes live when no manual override is set
+  useEffect(() => {
+    if (typeof window === 'undefined' || !window.matchMedia) return;
+    const mq = window.matchMedia('(prefers-color-scheme: dark)');
+    const onChange = (e: MediaQueryListEvent) => {
+      setSystemTheme(e.matches ? 'dark' : 'light');
+    };
+    setSystemTheme(mq.matches ? 'dark' : 'light');
+    mq.addEventListener('change', onChange);
+    return () => mq.removeEventListener('change', onChange);
+  }, []);
 
   useEffect(() => {
-    const root = document.documentElement;
-    if (theme === 'dark') {
-      root.classList.add('dark');
-    } else {
-      root.classList.remove('dark');
-    }
-
-    const metaTheme = document.querySelector('meta[name="theme-color"]');
-    if (metaTheme) {
-      metaTheme.setAttribute('content', theme === 'dark' ? '#0D0A1C' : '#F7F3FB');
-    }
-
-    try {
-      localStorage.setItem(THEME_KEY, theme);
-    } catch {
-      // Ignore storage issues
-    }
+    applyThemeToDocument(theme);
   }, [theme]);
 
   const toggleTheme = useCallback(() => {
-    setTheme((prev) => (prev === 'dark' ? 'light' : 'dark'));
-  }, []);
+    const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
+    try {
+      if (next === systemTheme) {
+        // Switching back to the device's current theme re-enables automatic system sync
+        localStorage.removeItem(THEME_OVERRIDE_KEY);
+        setOverride(null);
+      } else {
+        localStorage.setItem(THEME_OVERRIDE_KEY, next);
+        setOverride(next);
+      }
+    } catch {
+      setOverride(next);
+    }
+  }, [systemTheme, theme]);
 
   return {theme, isDark: theme === 'dark', toggleTheme};
 }

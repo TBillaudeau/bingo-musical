@@ -1064,7 +1064,7 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
               type="button"
               disabled={disabled || phase === 'starting' || remainingTrackCount === 0}
               onClick={handleStartListening}
-              className="flex-1 sm:flex-initial min-h-[44px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-[#10B981] hover:bg-[#059669] disabled:opacity-50 disabled:cursor-not-allowed text-xs sm:text-sm font-bold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="flex-1 sm:flex-initial min-h-[38px] sm:min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-xl bg-[#10B981] hover:bg-[#059669] disabled:opacity-50 disabled:cursor-not-allowed text-xs sm:text-sm font-bold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {phase === 'starting' ? (
                 <Loader2 className="w-4 h-4 animate-spin shrink-0" />
@@ -1079,7 +1079,7 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
                 type="button"
                 disabled={!canAnalyzeNow || phase === 'analyzing'}
                 onClick={handleAnalyzeNow}
-                className="flex-1 sm:flex-initial min-h-[44px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-[#6366F1] hover:bg-[#4F46E5] disabled:opacity-50 disabled:cursor-not-allowed text-xs font-bold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="flex-1 sm:flex-initial min-h-[38px] sm:min-h-[42px] inline-flex items-center justify-center gap-2 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-[#6366F1] hover:bg-[#4F46E5] disabled:opacity-50 disabled:cursor-not-allowed text-xs font-bold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 {phase === 'analyzing' ? (
                   <Loader2 className="w-4 h-4 animate-spin shrink-0" />
@@ -1092,7 +1092,7 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
               <button
                 type="button"
                 onClick={() => stopListening(true)}
-                className="min-h-[44px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-red-500/20 hover:bg-red-500/30 border border-red-400/40 text-xs font-bold text-red-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[38px] sm:min-h-[42px] inline-flex items-center justify-center gap-2 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-red-500/20 hover:bg-red-500/30 border border-red-400/40 text-xs font-bold text-red-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <MicOff className="w-4 h-4 shrink-0" />
                 <span>Arrêter</span>
@@ -1104,7 +1104,7 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
             <button
               type="button"
               onClick={onResetRound}
-              className="min-h-[44px] inline-flex items-center justify-center gap-2 px-3.5 py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[38px] sm:min-h-[42px] inline-flex items-center justify-center gap-2 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5 shrink-0" />
               <span>Nouvelle manche</span>

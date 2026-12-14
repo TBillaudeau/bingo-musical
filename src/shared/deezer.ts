@@ -7,8 +7,30 @@ import type {PresetConfig} from './presets.ts';
 
 export const DEEZER_API_BASE = 'https://api.deezer.com';
 
+const ALLOWED_DEEZER_MEDIA_SUFFIXES = ['.dzcdn.net', '.deezer.com'];
+
+export function isAllowedDeezerMediaUrl(url: unknown): url is string {
+  if (typeof url !== 'string' || url.length === 0 || url.length > 512) {
+    return false;
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  if (parsed.protocol !== 'https:' || parsed.username || parsed.password) {
+    return false;
+  }
+  const host = parsed.hostname.toLowerCase();
+  return (
+    host === 'deezer.com' ||
+    ALLOWED_DEEZER_MEDIA_SUFFIXES.some((suffix) => host.endsWith(suffix))
+  );
+}
+
 export function isValidHttpsUrl(url: unknown): url is string {
-  return typeof url === 'string' && url.startsWith('https://');
+  return isAllowedDeezerMediaUrl(url);
 }
 
 export function normalizeTrack(raw: Record<string, unknown>): BingoTrack | null {
@@ -119,8 +141,18 @@ export async function fetchDeezerJson(
     if (!response.ok) {
       throw new Error(`Deezer API HTTP ${response.status}`);
     }
-    const json = (await response.json()) as Record<string, unknown>;
-    if (json && typeof json === 'object' && 'error' in json && json.error) {
+    const rawText = await response.text();
+    let json: Record<string, unknown>;
+    try {
+      const parsed = JSON.parse(rawText);
+      if (!parsed || typeof parsed !== 'object') {
+        throw new Error('Réponse Deezer invalide');
+      }
+      json = parsed as Record<string, unknown>;
+    } catch {
+      throw new Error('Réponse invalide de Deezer');
+    }
+    if ('error' in json && json.error) {
       const errObj = json.error as Record<string, unknown>;
       throw new Error(String(errObj.message || 'Erreur API Deezer'));
     }
@@ -259,6 +291,25 @@ export async function searchDeezerCatalog(
   return {type: 'playlist', playlists};
 }
 
+function parseAllowedDzcdnAudioUrl(rawUrl: string): URL | null {
+  if (rawUrl.length === 0 || rawUrl.length > 1024) return null;
+  let parsed: URL;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    return null;
+  }
+  if (
+    parsed.protocol !== 'https:' ||
+    parsed.username ||
+    parsed.password ||
+    !parsed.hostname.toLowerCase().endsWith('.dzcdn.net')
+  ) {
+    return null;
+  }
+  return parsed;
+}
+
 export async function fetchDeezerPreviewAudio(
   trackId: string
 ): Promise<{ok: true; bytes: ArrayBuffer} | {ok: false; status: number; error: string}> {
@@ -272,28 +323,61 @@ export async function fetchDeezerPreviewAudio(
     return {ok: false, status: 404, error: 'Aucun extrait disponible pour ce titre.'};
   }
 
-  let parsedUrl: URL;
-  try {
-    parsedUrl = new URL(previewUrl);
-  } catch {
-    return {ok: false, status: 502, error: 'URL d’extrait invalide.'};
-  }
-
   // Strict hostname allowlist: official Deezer CDN over HTTPS only
-  if (parsedUrl.protocol !== 'https:' || !parsedUrl.hostname.endsWith('.dzcdn.net')) {
+  let currentUrl = parseAllowedDzcdnAudioUrl(previewUrl);
+  if (!currentUrl) {
     return {ok: false, status: 502, error: 'Source audio non autorisée.'};
   }
 
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), 9000);
   try {
-    const audioResp = await fetch(parsedUrl.toString(), {
-      signal: controller.signal,
-      headers: {'User-Agent': 'ChronoBingo/1.0'},
-    });
-    if (!audioResp.ok) {
+    let audioResp: Response | null = null;
+    for (let hop = 0; hop < 3; hop++) {
+      const resp = await fetch(currentUrl.toString(), {
+        signal: controller.signal,
+        redirect: 'manual',
+        headers: {'User-Agent': 'ChronoBingo/1.0'},
+      });
+
+      if (
+        resp.status === 301 ||
+        resp.status === 302 ||
+        resp.status === 303 ||
+        resp.status === 307 ||
+        resp.status === 308
+      ) {
+        const location = resp.headers.get('location');
+        if (!location || hop === 2) {
+          return {ok: false, status: 502, error: 'Redirection audio non autorisée.'};
+        }
+        let resolved: string;
+        try {
+          resolved = new URL(location, currentUrl).toString();
+        } catch {
+          return {ok: false, status: 502, error: 'Redirection audio invalide.'};
+        }
+        const nextUrl = parseAllowedDzcdnAudioUrl(resolved);
+        if (!nextUrl) {
+          return {ok: false, status: 502, error: 'Redirection vers une source non autorisée.'};
+        }
+        currentUrl = nextUrl;
+        continue;
+      }
+
+      audioResp = resp;
+      break;
+    }
+
+    if (!audioResp || !audioResp.ok) {
       return {ok: false, status: 502, error: 'Impossible de télécharger l’extrait Deezer.'};
     }
+
+    const declaredLength = Number(audioResp.headers.get('content-length') || 0);
+    if (declaredLength > 2 * 1024 * 1024) {
+      return {ok: false, status: 502, error: 'Taille d’extrait audio inattendue.'};
+    }
+
     const arrayBuf = await audioResp.arrayBuffer();
     if (arrayBuf.byteLength === 0 || arrayBuf.byteLength > 2 * 1024 * 1024) {
       return {ok: false, status: 502, error: 'Taille d’extrait audio inattendue.'};

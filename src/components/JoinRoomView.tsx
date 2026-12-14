@@ -1,7 +1,13 @@
 import React, {useEffect, useState} from 'react';
 import {ArrowRight, Loader2, Users} from 'lucide-react';
-import {apiUrl} from '../utils/api.ts';
-import {loadSavedNickname, saveNickname} from '../utils/storage.ts';
+import {fetchJsonSafe} from '../utils/api.ts';
+import {AVATAR_EMOJIS} from '../utils/bingoLogic.ts';
+import {
+  loadSavedAvatarEmoji,
+  loadSavedNickname,
+  saveAvatarEmoji,
+  saveNickname,
+} from '../utils/storage.ts';
 
 interface RoomPreviewInfo {
   code: string;
@@ -16,7 +22,7 @@ interface JoinRoomViewProps {
   initialCode?: string;
   connecting: boolean;
   socketError: string | null;
-  onJoinRoom: (code: string, playerName: string) => void;
+  onJoinRoom: (code: string, playerName: string, avatarEmoji?: string) => void;
 }
 
 export const JoinRoomView: React.FC<JoinRoomViewProps> = ({
@@ -27,6 +33,7 @@ export const JoinRoomView: React.FC<JoinRoomViewProps> = ({
 }) => {
   const [code, setCode] = useState(initialCode.toUpperCase().slice(0, 4));
   const [playerName, setPlayerName] = useState(() => loadSavedNickname() || '');
+  const [avatarEmoji, setAvatarEmoji] = useState(() => loadSavedAvatarEmoji());
   const [roomPreview, setRoomPreview] = useState<RoomPreviewInfo | null>(null);
   const [lookupError, setLookupError] = useState<string | null>(null);
   const [lookingUp, setLookingUp] = useState(false);
@@ -43,16 +50,17 @@ export const JoinRoomView: React.FC<JoinRoomViewProps> = ({
     setLookingUp(true);
     setLookupError(null);
 
-    fetch(apiUrl(`/api/rooms/${encodeURIComponent(clean)}`))
-      .then(async (res) => {
-        const data = await res.json();
+    fetchJsonSafe<RoomPreviewInfo & {exists?: boolean}>(
+      `/api/rooms/${encodeURIComponent(clean)}`
+    )
+      .then(({ok, data, error}) => {
         if (cancelled) return;
-        if (res.ok && data.exists) {
-          setRoomPreview(data as RoomPreviewInfo);
+        if (ok && data?.exists) {
+          setRoomPreview(data);
           setLookupError(null);
         } else {
           setRoomPreview(null);
-          setLookupError(data.error || 'Salon introuvable.');
+          setLookupError(error || 'Salon introuvable.');
         }
       })
       .catch(() => {
@@ -76,7 +84,8 @@ export const JoinRoomView: React.FC<JoinRoomViewProps> = ({
     const cleanName = playerName.trim();
     if (cleanCode.length !== 4 || !cleanName) return;
     saveNickname(cleanName);
-    onJoinRoom(cleanCode, cleanName);
+    saveAvatarEmoji(avatarEmoji);
+    onJoinRoom(cleanCode, cleanName, avatarEmoji);
   };
 
   return (
@@ -110,7 +119,7 @@ export const JoinRoomView: React.FC<JoinRoomViewProps> = ({
                   setCode(e.target.value.replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 4))
                 }
                 placeholder="K4MX"
-                className="w-full min-h-[56px] px-3 sm:px-4 rounded-2xl bg-[#F5F0FC] dark:bg-[#110D24] border border-[#6366F1]/20 dark:border-white/15 font-mono text-xl sm:text-2xl font-bold tracking-[0.2em] sm:tracking-[0.28em] text-center text-[#1A1330] dark:text-[#FAF7FF] placeholder:text-[#8E84A8] placeholder:tracking-[0.12em] focus:outline-none focus:border-[#10B981]"
+                className="w-full min-h-[48px] sm:min-h-[54px] px-3 sm:px-4 rounded-xl sm:rounded-2xl bg-[#F5F0FC] dark:bg-[#110D24] border border-[#6366F1]/20 dark:border-white/15 font-mono text-xl sm:text-2xl font-bold tracking-[0.2em] sm:tracking-[0.28em] text-center text-[#1A1330] dark:text-[#FAF7FF] placeholder:text-[#8E84A8] placeholder:tracking-[0.12em] focus:outline-none focus:border-[#10B981]"
               />
             </div>
 
@@ -155,8 +164,32 @@ export const JoinRoomView: React.FC<JoinRoomViewProps> = ({
                 value={playerName}
                 onChange={(e) => setPlayerName(e.target.value)}
                 placeholder="Votre pseudo"
-                className="w-full min-h-[48px] px-4 rounded-xl bg-[#F5F0FC] dark:bg-[#110D24] border border-[#6366F1]/20 dark:border-white/15 text-sm text-[#1A1330] dark:text-[#FAF7FF] placeholder:text-[#8E84A8] focus:outline-none focus:border-[#10B981]"
+                className="w-full min-h-[42px] sm:min-h-[46px] px-3.5 sm:px-4 rounded-xl bg-[#F5F0FC] dark:bg-[#110D24] border border-[#6366F1]/20 dark:border-white/15 text-sm text-[#1A1330] dark:text-[#FAF7FF] placeholder:text-[#8E84A8] focus:outline-none focus:border-[#10B981]"
               />
+            </div>
+
+            <div className="space-y-1.5">
+              <span className="block text-xs font-semibold text-[#3B3258] dark:text-[#DDD6F3]">
+                Avatar
+              </span>
+              <div className="grid grid-cols-6 gap-1.5">
+                {AVATAR_EMOJIS.map((emoji) => (
+                  <button
+                    key={emoji}
+                    type="button"
+                    onClick={() => setAvatarEmoji(emoji)}
+                    aria-label={`Choisir l'avatar ${emoji}`}
+                    aria-pressed={avatarEmoji === emoji}
+                    className={`h-10 rounded-xl text-lg flex items-center justify-center border transition-all cursor-pointer ${
+                      avatarEmoji === emoji
+                        ? 'bg-emerald-50 dark:bg-emerald-950/50 border-[#10B981] scale-105'
+                        : 'bg-[#F5F0FC] dark:bg-[#110D24] border-transparent hover:border-[#6366F1]/25'
+                    }`}
+                  >
+                    {emoji}
+                  </button>
+                ))}
+              </div>
             </div>
 
             {socketError && (
@@ -168,7 +201,7 @@ export const JoinRoomView: React.FC<JoinRoomViewProps> = ({
             <button
               type="submit"
               disabled={code.trim().length !== 4 || !playerName.trim() || connecting}
-              className="w-full min-h-[54px] inline-flex items-center justify-center gap-2 rounded-2xl bg-[#059669] hover:bg-[#047857] disabled:opacity-40 disabled:cursor-not-allowed px-6 py-3 font-display text-lg font-bold text-white transition-colors cursor-pointer active:scale-[0.98] shadow-[0_5px_0_rgba(5,150,105,0.28)]"
+              className="w-full min-h-[44px] sm:min-h-[50px] inline-flex items-center justify-center gap-2 rounded-xl sm:rounded-2xl bg-[#059669] hover:bg-[#047857] disabled:opacity-40 disabled:cursor-not-allowed px-5 sm:px-6 py-2.5 sm:py-3 font-display text-base sm:text-lg font-bold text-white transition-colors cursor-pointer active:scale-[0.98] shadow-[0_3px_0_rgba(5,150,105,0.26)] sm:shadow-[0_5px_0_rgba(5,150,105,0.28)]"
             >
               {connecting ? (
                 <>

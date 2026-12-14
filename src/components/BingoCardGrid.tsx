@@ -3,6 +3,7 @@ import {AlertCircle, Check, Music2, Pause, Play, Sparkles, Trophy} from 'lucide-
 import {useAudioPreview} from '../context/AudioPreviewContext.tsx';
 import type {BingoCell, ClaimFeedback, GridSize, WinMode} from '../types/bingo.ts';
 import {getWinningLines} from '../utils/bingoLogic.ts';
+import {hapticPlay, hapticTap} from '../utils/haptics.ts';
 import {playStampSound, playUnmarkSound} from '../utils/soundFx.ts';
 
 interface BingoCardGridProps {
@@ -13,6 +14,8 @@ interface BingoCardGridProps {
   markedIndices: number[];
   winningLineIndices: number[];
   hasWon: boolean;
+  claimedLineCount?: number;
+  claimedFullHouse?: boolean;
   canClaim: boolean;
   inlineFeedback: ClaimFeedback | null;
   onToggleCell: (index: number) => void;
@@ -27,6 +30,8 @@ export const BingoCardGrid: React.FC<BingoCardGridProps> = ({
   markedIndices,
   winningLineIndices,
   hasWon,
+  claimedLineCount = 0,
+  claimedFullHouse = false,
   canClaim,
   inlineFeedback,
   onToggleCell,
@@ -49,12 +54,13 @@ export const BingoCardGrid: React.FC<BingoCardGridProps> = ({
   }, [card, gridSize, markedSet]);
 
   const totalCells = gridSize * gridSize;
-  const readyForBingo =
-    !hasWon &&
-    canClaim &&
-    ((winMode === 'line' && localCompletedLines >= 1) ||
+  const localFullHouse = markedSet.size >= totalCells;
+  const hasNewBingoReady = hasWon
+    ? !claimedFullHouse && (localFullHouse || localCompletedLines > claimedLineCount)
+    : (winMode === 'line' && localCompletedLines >= 1) ||
       (winMode === 'two_lines' && localCompletedLines >= 2) ||
-      (winMode === 'full_house' && markedSet.size >= totalCells));
+      (winMode === 'full_house' && localFullHouse);
+  const readyForBingo = canClaim && hasNewBingoReady;
 
   const objectiveLabel =
     winMode === 'line'
@@ -72,6 +78,7 @@ export const BingoCardGrid: React.FC<BingoCardGridProps> = ({
 
   const handleCellClick = (cell: BingoCell) => {
     if (cell.isFree) return;
+    hapticTap();
     const isCurrentlyMarked = markedSet.has(cell.index);
     if (isCurrentlyMarked) {
       playUnmarkSound();
@@ -189,6 +196,7 @@ export const BingoCardGrid: React.FC<BingoCardGridProps> = ({
                   type="button"
                   onClick={(e) => {
                     e.stopPropagation();
+                    hapticPlay();
                     toggleTrack(cell.track!);
                   }}
                   aria-label={
@@ -266,26 +274,50 @@ export const BingoCardGrid: React.FC<BingoCardGridProps> = ({
         </div>
       )}
 
-      <div className="pt-1">
-        {hasWon ? (
-          <div className="w-full min-h-[54px] rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 border-2 border-[#6366F1] px-5 py-3 flex items-center justify-center gap-2.5 text-indigo-900 dark:text-indigo-300 font-display font-bold text-base">
-            <Trophy className="w-5 h-5 text-[#6366F1] dark:text-indigo-400" />
-            Bingo validé !
+      <div className="pt-1 space-y-2.5">
+        {hasWon && claimedFullHouse ? (
+          <div className="w-full min-h-[44px] sm:min-h-[52px] rounded-xl sm:rounded-2xl bg-indigo-50 dark:bg-indigo-500/15 border border-[#6366F1] sm:border-2 px-4 sm:px-5 py-2.5 sm:py-3 flex items-center justify-center gap-2 text-indigo-900 dark:text-indigo-300 font-display font-bold text-sm sm:text-base">
+            <Trophy className="w-4 h-4 sm:w-5 sm:h-5 text-[#6366F1] dark:text-indigo-400" />
+            Carton plein validé !
           </div>
         ) : (
-          <button
-            type="button"
-            onClick={onClaimBingo}
-            disabled={!canClaim}
-            className={`w-full min-h-[56px] rounded-2xl px-6 py-3.5 font-display text-lg font-bold tracking-tight transition-all duration-150 flex items-center justify-center gap-2.5 cursor-pointer active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed ${
-              readyForBingo
-                ? 'bg-gradient-to-r from-[#059669] via-[#10B981] to-[#6366F1] text-white shadow-[0_6px_0_rgba(5,150,105,0.28)]'
-                : 'bg-[#1C1638] dark:bg-[#FAF7FF] hover:bg-[#271F4D] dark:hover:bg-white text-white dark:text-[#1A1330]'
-            }`}
-          >
-            <Trophy className="w-5 h-5" />
-            {readyForBingo ? 'CRIER BINGO !' : 'Vérifier mon Bingo'}
-          </button>
+          <>
+            {hasWon && (
+              <div className="flex items-center justify-between gap-2 rounded-xl bg-indigo-50 dark:bg-indigo-500/15 border border-[#6366F1]/35 px-3 py-1.5 sm:px-3.5 sm:py-2 text-xs font-semibold text-indigo-900 dark:text-indigo-200">
+                <span className="inline-flex items-center gap-1.5">
+                  <Trophy className="w-3.5 h-3.5 text-[#6366F1] dark:text-indigo-400" />
+                  Bingo validé ({claimedLineCount} ligne{claimedLineCount > 1 ? 's' : ''})
+                </span>
+                <span className="text-indigo-700/85 dark:text-indigo-300/85">
+                  Continuez pour une autre ligne
+                </span>
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={() => {
+                hapticTap();
+                onClaimBingo();
+              }}
+              disabled={!canClaim}
+              className={`w-full min-h-[44px] sm:min-h-[54px] rounded-xl sm:rounded-2xl px-4 sm:px-6 py-2.5 sm:py-3.5 font-display text-sm sm:text-lg font-bold tracking-tight transition-all duration-150 flex items-center justify-center gap-2 cursor-pointer active:scale-[0.98] disabled:opacity-40 disabled:cursor-not-allowed ${
+                readyForBingo
+                  ? 'bg-gradient-to-r from-[#059669] via-[#10B981] to-[#6366F1] text-white shadow-[0_3px_0_rgba(5,150,105,0.26)] sm:shadow-[0_6px_0_rgba(5,150,105,0.28)]'
+                  : 'bg-[#1C1638] dark:bg-[#FAF7FF] hover:bg-[#271F4D] dark:hover:bg-white text-white dark:text-[#1A1330]'
+              }`}
+            >
+              <Trophy className="w-4 h-4 sm:w-5 sm:h-5" />
+              {readyForBingo
+                ? hasWon
+                  ? localFullHouse
+                    ? 'CRIER CARTON PLEIN !'
+                    : 'CRIER BINGO ! (Nouvelle ligne)'
+                  : 'CRIER BINGO !'
+                : hasWon
+                  ? 'Recrier Bingo (autre ligne)'
+                  : 'Vérifier mon Bingo'}
+            </button>
+          </>
         )}
       </div>
     </div>

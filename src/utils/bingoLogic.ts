@@ -74,6 +74,7 @@ export interface BingoVerificationResult {
   markedLineCount: number;
   winningLineIndices: number[];
   falseMarksCount: number;
+  isFullHouse: boolean;
 }
 
 export function evaluateBingoCard(
@@ -122,16 +123,18 @@ export function evaluateBingoCard(
   }
 
   const totalCells = gridSize * gridSize;
+  const isFullHouse = validlyMarkedSet.size === totalCells;
   let valid = false;
   if (winMode === 'line') {
     valid = validLineCount >= 1;
   } else if (winMode === 'two_lines') {
     valid = validLineCount >= 2;
   } else if (winMode === 'full_house') {
-    valid = validlyMarkedSet.size === totalCells;
-    if (valid) {
-      for (let i = 0; i < totalCells; i++) winningSet.add(i);
-    }
+    valid = isFullHouse;
+  }
+
+  if (isFullHouse) {
+    for (let i = 0; i < totalCells; i++) winningSet.add(i);
   }
 
   return {
@@ -140,5 +143,88 @@ export function evaluateBingoCard(
     markedLineCount,
     winningLineIndices: Array.from(winningSet),
     falseMarksCount,
+    isFullHouse,
   };
+}
+
+export const AVATAR_EMOJIS = [
+  '🎧',
+  '🎤',
+  '🪩',
+  '🔥',
+  '🎸',
+  '🎷',
+  '🎹',
+  '🥁',
+  '💃',
+  '🕶️',
+  '⭐',
+  '👑',
+] as const;
+
+export const REACTION_EMOJIS = ['🔥', '💃', '😱', '👏', '🎵'] as const;
+
+export function sanitizeAvatarEmoji(raw: unknown, fallback = '🎧'): string {
+  if (typeof raw === 'string' && (AVATAR_EMOJIS as readonly string[]).includes(raw)) {
+    return raw;
+  }
+  return fallback;
+}
+
+export function sanitizeReactionEmoji(raw: unknown): string | null {
+  if (typeof raw === 'string' && (REACTION_EMOJIS as readonly string[]).includes(raw)) {
+    return raw;
+  }
+  return null;
+}
+
+export function computeNearBingo(
+  card: BingoCell[],
+  markedIndices: number[],
+  gridSize: GridSize,
+  winMode: WinMode,
+  hasWon: boolean
+): boolean {
+  if (hasWon || card.length === 0) return false;
+  const markedSet = new Set(markedIndices);
+  for (const cell of card) {
+    if (cell.isFree) markedSet.add(cell.index);
+  }
+  const totalCells = gridSize * gridSize;
+
+  if (winMode === 'full_house') {
+    return markedSet.size === totalCells - 1;
+  }
+
+  const lines = getWinningLines(gridSize);
+  let completedLines = 0;
+  let oneAwayLines = 0;
+  for (const line of lines) {
+    let missing = 0;
+    for (const idx of line) {
+      if (!markedSet.has(idx)) missing++;
+    }
+    if (missing === 0) completedLines++;
+    else if (missing === 1) oneAwayLines++;
+  }
+
+  if (winMode === 'line') {
+    return completedLines === 0 && oneAwayLines > 0;
+  }
+  // two_lines
+  if (completedLines === 1 && oneAwayLines > 0) return true;
+  if (completedLines === 0) {
+    // Check if marking a single unmarked cell would complete >= 2 lines simultaneously
+    for (let idx = 0; idx < totalCells; idx++) {
+      if (markedSet.has(idx)) continue;
+      let newlyCompleted = 0;
+      for (const line of lines) {
+        if (line.includes(idx) && line.every((i) => i === idx || markedSet.has(i))) {
+          newlyCompleted++;
+        }
+      }
+      if (newlyCompleted >= 2) return true;
+    }
+  }
+  return false;
 }

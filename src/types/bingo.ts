@@ -49,11 +49,22 @@ export interface PublicPlayer {
   isHost: boolean;
   connected: boolean;
   avatarColor: string;
+  avatarEmoji?: string;
   markedCount: number;
   totalCells: number;
   hasWon: boolean;
   winRank?: number;
+  nearBingo?: boolean;
   customCardSaved: boolean;
+}
+
+export interface RoomReaction {
+  id: string;
+  playerId: string;
+  playerName: string;
+  avatarEmoji: string;
+  emoji: string;
+  timestamp: number;
 }
 
 export interface WinnerRecord {
@@ -81,6 +92,8 @@ export interface ClaimFeedback {
   timestamp: number;
 }
 
+export type ClipDurationSec = 10 | 15 | 20 | 30;
+
 export interface RoomSettings {
   gridSize: GridSize;
   winMode: WinMode;
@@ -89,6 +102,8 @@ export interface RoomSettings {
   hostPlays: boolean;
   customCardMode: boolean;
   ambientMode: boolean;
+  clipDurationSec?: ClipDurationSec;
+  autoRevealLastSec?: boolean;
 }
 
 export interface PublicRoomState {
@@ -112,11 +127,14 @@ export interface PublicRoomState {
 export interface SelfPlayerState {
   id: string;
   name: string;
+  avatarEmoji?: string;
   isHost: boolean;
   card: BingoCell[];
   markedIndices: number[];
   winningLineIndices: number[];
   customCardSaved: boolean;
+  claimedLineCount?: number;
+  claimedFullHouse?: boolean;
 }
 
 export interface CustomPlaylist {
@@ -142,6 +160,7 @@ export type ServerMessage =
       type: 'room:joined';
       room: PublicRoomState;
       self: SelfPlayerState;
+      playerToken?: string;
       hostToken?: string;
     }
   | {
@@ -150,8 +169,16 @@ export type ServerMessage =
       self: SelfPlayerState;
     }
   | {
+      type: 'room:reaction';
+      reaction: RoomReaction;
+    }
+  | {
       type: 'claim:result';
       feedback: ClaimFeedback;
+    }
+  | {
+      type: 'pong';
+      ts?: number;
     }
   | {
       type: 'error';

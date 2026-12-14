@@ -1,4 +1,4 @@
-name = "chronobingo"
+name = "bingo-musical"
 main = "worker/index.ts"
 compatibility_date = "2025-01-01"
 
@@ -6,4 +6,12 @@ compatibility_date = "2025-01-01"
 directory = "./dist"
 binding = "ASSETS"
 not_found_handling = "single-page-application"
-run_worker_first = ["/api/*"]
+run_worker_first = ["/api/*", "/ws"]
+
+[[durable_objects.bindings]]
+name = "BINGO_ROOMS"
+class_name = "BingoRoomDO"
+
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["BingoRoomDO"]

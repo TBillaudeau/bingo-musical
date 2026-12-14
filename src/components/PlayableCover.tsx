@@ -5,6 +5,7 @@ import {
   useAudioPreviewProgress,
 } from '../context/AudioPreviewContext.tsx';
 import type {BingoTrack} from '../types/bingo.ts';
+import {hapticPlay} from '../utils/haptics.ts';
 
 interface PlayableCoverProps {
   track: BingoTrack;
@@ -41,6 +42,7 @@ export const PlayableCover: React.FC<PlayableCoverProps> = React.memo(
 
     const handleClick = (e: React.MouseEvent) => {
       e.stopPropagation();
+      hapticPlay();
       toggleTrack(track);
     };
 

@@ -2,6 +2,7 @@ import React, {useEffect, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {Disc3, Download, Share, Smartphone, X} from 'lucide-react';
 import {usePWAInstall} from '../hooks/usePWAInstall.ts';
+import {hapticTap} from '../utils/haptics.ts';
 
 interface PWAInstallButtonProps {
   variant?: 'header' | 'card';
@@ -27,16 +28,13 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   }
 
   const handleClick = async () => {
+    hapticTap();
     if (isInstallable) {
       await install();
     } else {
       setShowGuide(true);
     }
   };
-
-  if (variant === 'header' && !isInstallable && !isIOS) {
-    return null;
-  }
 
   const modal =
     showGuide && typeof document !== 'undefined'
@@ -143,7 +141,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
               <button
                 type="button"
                 onClick={() => setShowGuide(false)}
-                className="mt-6 w-full min-h-[48px] rounded-2xl bg-[#059669] hover:bg-[#047857] text-white font-display font-bold text-base transition-colors cursor-pointer active:scale-[0.98]"
+                className="mt-5 w-full min-h-[42px] sm:min-h-[46px] rounded-xl sm:rounded-2xl bg-[#059669] hover:bg-[#047857] text-white font-display font-bold text-sm sm:text-base transition-colors cursor-pointer active:scale-[0.98]"
               >
                 C’est noté !
               </button>
@@ -161,8 +159,8 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         aria-label={isInstallable ? "Installer l'app" : isIOS ? 'Installer sur iOS' : 'Installer en PWA'}
         className={
           variant === 'header'
-            ? 'min-h-[40px] min-w-[40px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#6366F1]/25 dark:border-white/15 bg-[#FFFDFA] dark:bg-[#1E1938] hover:bg-[#F1EBFC] dark:hover:bg-[#29224D] px-2.5 sm:px-3.5 py-2 text-xs font-semibold text-[#1A1330] dark:text-[#FAF7FF] transition-colors whitespace-nowrap shrink-0 cursor-pointer'
-            : 'min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#6366F1]/25 dark:border-white/15 bg-[#FFFDFA] dark:bg-[#1E1938] hover:bg-[#F1EBFC] dark:hover:bg-[#29224D] px-3.5 sm:px-4 py-2 text-xs sm:text-sm font-semibold text-[#1A1330] dark:text-[#FAF7FF] transition-colors whitespace-nowrap shrink-0 cursor-pointer'
+            ? 'h-9 min-w-[36px] sm:h-10 sm:min-w-[40px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#6366F1]/25 dark:border-white/15 bg-[#FFFDFA] dark:bg-[#1E1938] hover:bg-[#F1EBFC] dark:hover:bg-[#29224D] px-2.5 sm:px-3.5 text-xs font-semibold text-[#1A1330] dark:text-[#FAF7FF] transition-colors whitespace-nowrap shrink-0 cursor-pointer'
+            : 'min-h-[38px] sm:min-h-[42px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#6366F1]/25 dark:border-white/15 bg-[#FFFDFA] dark:bg-[#1E1938] hover:bg-[#F1EBFC] dark:hover:bg-[#29224D] px-3.5 sm:px-4 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold text-[#1A1330] dark:text-[#FAF7FF] transition-colors whitespace-nowrap shrink-0 cursor-pointer'
         }
       >
         {isIOS ? (

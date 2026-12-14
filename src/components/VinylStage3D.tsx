@@ -207,23 +207,33 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
   const mountRef = useRef<HTMLDivElement | null>(null);
   const isPlayingRef = useRef(isPlaying);
   const isDarkRef = useRef(isDark);
+  const requestStaticRenderRef = useRef<(() => void) | null>(null);
   const [webglUnavailable, setWebglUnavailable] = useState(false);
 
   useEffect(() => {
     isPlayingRef.current = isPlaying;
+    requestStaticRenderRef.current?.();
   }, [isPlaying]);
 
   useEffect(() => {
     isDarkRef.current = isDark;
+    requestStaticRenderRef.current?.();
   }, [isDark]);
 
   useEffect(() => {
     const container = mountRef.current;
     if (!container) return;
 
-    const prefersReducedMotion = window.matchMedia?.(
-      '(prefers-reduced-motion: reduce)'
-    ).matches;
+    const prefersReducedMotion = Boolean(
+      window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+    );
+    const isCoarsePointer = Boolean(
+      window.matchMedia?.('(pointer: coarse)').matches
+    );
+    const navConn = (
+      navigator as Navigator & {connection?: {saveData?: boolean}}
+    ).connection;
+    const prefersSaveData = Boolean(navConn?.saveData);
 
     // Detect software WebGL strictly from GPU renderer string
     const probeCanvas = document.createElement('canvas');
@@ -245,8 +255,8 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
     let renderer: THREE.WebGLRenderer;
     try {
       renderer = new THREE.WebGLRenderer({
-        antialias: !isSoftwareGl,
-        powerPreference: 'high-performance',
+        antialias: !isSoftwareGl && !prefersSaveData,
+        powerPreference: isCoarsePointer || prefersSaveData ? 'low-power' : 'default',
       });
     } catch {
       setWebglUnavailable(true);
@@ -256,10 +266,9 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
     renderer.toneMappingExposure = 1.12;
-    renderer.setPixelRatio(
-      isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2)
-    );
-    renderer.shadowMap.enabled = !isSoftwareGl;
+    const maxDpr = isSoftwareGl ? 1 : isCoarsePointer || prefersSaveData ? 1.5 : 2;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
+    renderer.shadowMap.enabled = !isSoftwareGl && !prefersSaveData;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
     const width = container.clientWidth || 480;
@@ -298,9 +307,10 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
 
     const keyLight = new THREE.DirectionalLight(0xfff4e0, 2.0);
     keyLight.position.set(4.0, 6.8, 3.8);
-    if (!isSoftwareGl) {
+    if (!isSoftwareGl && !prefersSaveData) {
+      const shadowRes = isCoarsePointer ? 512 : 1024;
       keyLight.castShadow = true;
-      keyLight.shadow.mapSize.set(1024, 1024);
+      keyLight.shadow.mapSize.set(shadowRes, shadowRes);
       keyLight.shadow.camera.left = -4.5;
       keyLight.shadow.camera.right = 4.5;
       keyLight.shadow.camera.top = 4.5;
@@ -717,37 +727,24 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
       targetRotX = 0.04;
     };
 
-    renderer.domElement.addEventListener('pointermove', onPointerMove);
-    renderer.domElement.addEventListener('pointerleave', onPointerLeave);
-
-    const onContextLost = (e: Event) => {
-      e.preventDefault();
-    };
-    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
-
-    const resizeObserver = new ResizeObserver((entries) => {
-      const entry = entries[0];
-      if (!entry) return;
-      const w = Math.max(1, Math.floor(entry.contentRect.width));
-      const h = Math.max(1, Math.floor(entry.contentRect.height));
-      updateCameraFraming(w, h);
-      renderer.setSize(w, h);
-    });
-    resizeObserver.observe(container);
-
-    if (!isSoftwareGl) {
-      renderer.compile(scene, camera);
+    if (!isCoarsePointer) {
+      renderer.domElement.addEventListener('pointermove', onPointerMove, {passive: true});
+      renderer.domElement.addEventListener('pointerleave', onPointerLeave, {passive: true});
     }
 
     let frameId = 0;
+    let contextLost = false;
+    let contextFallbackTimer: number | null = null;
     let disposed = false;
     let isVisible = true;
     let isPageVisible = !document.hidden;
+    let isLowBattery = prefersSaveData;
     let loopRunning = false;
+    let frameSkipToggle = false;
     let lastTime = performance.now();
 
     function shouldRun() {
-      return !disposed && isVisible && isPageVisible;
+      return !disposed && !contextLost && isVisible && isPageVisible;
     }
 
     function stopLoop() {
@@ -756,83 +753,28 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
       clearTimeout(frameId);
     }
 
-    function startLoop() {
-      if (loopRunning || !shouldRun()) return;
-      loopRunning = true;
-      lastTime = performance.now();
-      tick();
-    }
+    function renderFrame(dt: number, elapsed: number, snapImmediate = false) {
+      if (disposed || contextLost) return;
+      const gl = renderer.getContext();
+      if (gl && gl.isContextLost()) return;
 
-    const onVisibilityChange = () => {
-      isPageVisible = !document.hidden;
-      if (shouldRun()) {
-        startLoop();
-      } else {
-        stopLoop();
-      }
-    };
-    document.addEventListener('visibilitychange', onVisibilityChange);
-
-    let intersectionObserver: IntersectionObserver | null = null;
-    if (typeof IntersectionObserver !== 'undefined') {
-      intersectionObserver = new IntersectionObserver(
-        (entries) => {
-          const entry = entries[0];
-          if (!entry) return;
-          isVisible = entry.isIntersecting;
-          if (shouldRun()) {
-            startLoop();
-          } else {
-            stopLoop();
-          }
-        },
-        {threshold: 0.05}
-      );
-      intersectionObserver.observe(container);
-    }
-
-    function afterDraw(cb: () => void) {
-      const gl = renderer.getContext() as WebGL2RenderingContext;
-      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
-      gl.flush();
-      const poll = () => {
-        if (!shouldRun()) {
-          if (sync) gl.deleteSync(sync);
-          loopRunning = false;
-          return;
-        }
-        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
-        if (state === gl.UNSIGNALED) {
-          frameId = window.setTimeout(poll, 5);
-        } else {
-          if (sync) gl.deleteSync(sync);
-          frameId = window.setTimeout(cb, 80);
-        }
-      };
-      frameId = window.setTimeout(poll, 5);
-    }
-
-    function tick() {
-      if (!shouldRun()) {
-        loopRunning = false;
-        return;
-      }
-      const now = performance.now();
-      const dt = Math.min(0.05, (now - lastTime) / 1000);
-      lastTime = now;
-      const elapsed = now * 0.001;
       const playing = isPlayingRef.current;
 
       // Smoothly transition Light/Dark palette
       const desiredBg = isDarkRef.current ? _bgColorDark : _bgColorLight;
-      currentBg.lerp(desiredBg, 1 - Math.exp(-8 * dt));
+      if (snapImmediate) {
+        currentBg.copy(desiredBg);
+        plinthMat.color.copy(isDarkRef.current ? _plinthDark : _plinthLight);
+      } else {
+        currentBg.lerp(desiredBg, 1 - Math.exp(-8 * dt));
+        plinthMat.color.lerp(
+          isDarkRef.current ? _plinthDark : _plinthLight,
+          1 - Math.exp(-8 * dt)
+        );
+      }
       if (scene.fog instanceof THREE.FogExp2) {
         scene.fog.color.copy(currentBg);
       }
-      plinthMat.color.lerp(
-        isDarkRef.current ? _plinthDark : _plinthLight,
-        1 - Math.exp(-8 * dt)
-      );
 
       // Exponentially damped interactive parallax
       currentRotY = THREE.MathUtils.damp(currentRotY, targetRotY, 5, dt);
@@ -842,7 +784,6 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
       stageGroup.rotation.x = currentRotX;
 
       if (!prefersReducedMotion) {
-        // Spin vinyl + disco mirrorball
         vinylGroup.rotation.y -= dt * (playing ? 3.0 : 0.7);
         ballSpinGroup.rotation.y += dt * (playing ? 1.45 : 0.52);
         discoBallGroup.position.y = 1.72 + Math.sin(elapsed * 1.6) * 0.04;
@@ -850,7 +791,7 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
 
       // Swing tonearm onto vinyl when playing
       const desiredArm = playing ? 0.34 : 0.14;
-      armAngle = THREE.MathUtils.damp(armAngle, desiredArm, 6, dt);
+      armAngle = snapImmediate ? desiredArm : THREE.MathUtils.damp(armAngle, desiredArm, 6, dt);
       tonearmPivot.rotation.y = armAngle;
 
       // Animate dancing disco reflection spots on the floor
@@ -899,6 +840,56 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
       eqBars.instanceMatrix.needsUpdate = true;
 
       renderer.render(scene, camera);
+    }
+
+    function afterDraw(cb: () => void) {
+      const gl = renderer.getContext() as WebGL2RenderingContext;
+      if (!gl || gl.isContextLost()) {
+        loopRunning = false;
+        return;
+      }
+      const sync = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+      gl.flush();
+      const poll = () => {
+        if (!shouldRun()) {
+          if (sync) gl.deleteSync(sync);
+          loopRunning = false;
+          return;
+        }
+        const state = sync && gl.getSyncParameter(sync, gl.SYNC_STATUS);
+        if (state === gl.UNSIGNALED) {
+          frameId = window.setTimeout(poll, 5);
+        } else {
+          if (sync) gl.deleteSync(sync);
+          frameId = window.setTimeout(cb, 80);
+        }
+      };
+      frameId = window.setTimeout(poll, 5);
+    }
+
+    function tick() {
+      if (!shouldRun()) {
+        loopRunning = false;
+        return;
+      }
+
+      // Battery-friendly pacing on mobile touch / low-battery when idle (~30fps idle, 60fps active)
+      if (
+        !isSoftwareGl &&
+        (isCoarsePointer || isLowBattery) &&
+        !isPlayingRef.current
+      ) {
+        frameSkipToggle = !frameSkipToggle;
+        if (frameSkipToggle) {
+          frameId = requestAnimationFrame(tick);
+          return;
+        }
+      }
+
+      const now = performance.now();
+      const dt = Math.min(0.05, (now - lastTime) / 1000);
+      lastTime = now;
+      renderFrame(dt, now * 0.001, false);
 
       if (isSoftwareGl) {
         afterDraw(tick);
@@ -907,17 +898,170 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
       }
     }
 
+    function renderStaticOnce() {
+      if (!shouldRun()) return;
+      renderFrame(0.016, performance.now() * 0.001, true);
+    }
+
+    function startLoop() {
+      if (prefersReducedMotion) {
+        renderStaticOnce();
+        return;
+      }
+      if (loopRunning || !shouldRun()) return;
+      loopRunning = true;
+      lastTime = performance.now();
+      tick();
+    }
+
+    requestStaticRenderRef.current = () => {
+      if (prefersReducedMotion) {
+        renderStaticOnce();
+      }
+    };
+
+    const onContextLost = (e: Event) => {
+      e.preventDefault();
+      contextLost = true;
+      stopLoop();
+      if (contextFallbackTimer !== null) {
+        window.clearTimeout(contextFallbackTimer);
+      }
+      // Graceful fallback to lightweight 2D card if mobile OS doesn't restore WebGL quickly
+      contextFallbackTimer = window.setTimeout(() => {
+        if (!disposed && contextLost) {
+          setWebglUnavailable(true);
+        }
+      }, 3500);
+    };
+
+    const onContextRestored = () => {
+      contextLost = false;
+      if (contextFallbackTimer !== null) {
+        window.clearTimeout(contextFallbackTimer);
+        contextFallbackTimer = null;
+      }
+      setWebglUnavailable(false);
+      if (shouldRun()) {
+        startLoop();
+      }
+    };
+
+    renderer.domElement.addEventListener('webglcontextlost', onContextLost);
+    renderer.domElement.addEventListener('webglcontextrestored', onContextRestored);
+
+    const resizeObserver = new ResizeObserver((entries) => {
+      const entry = entries[0];
+      if (!entry) return;
+      const w = Math.max(1, Math.floor(entry.contentRect.width));
+      const h = Math.max(1, Math.floor(entry.contentRect.height));
+      updateCameraFraming(w, h);
+      renderer.setSize(w, h);
+      if (prefersReducedMotion) {
+        renderStaticOnce();
+      }
+    });
+    resizeObserver.observe(container);
+
+    if (!isSoftwareGl) {
+      renderer.compile(scene, camera);
+    }
+
+    const onVisibilityChange = () => {
+      isPageVisible = !document.hidden;
+      if (shouldRun()) {
+        startLoop();
+      } else {
+        stopLoop();
+      }
+    };
+    const onPageHide = () => {
+      isPageVisible = false;
+      stopLoop();
+    };
+    const onPageShow = () => {
+      isPageVisible = !document.hidden;
+      if (shouldRun()) {
+        startLoop();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', onPageHide);
+    window.addEventListener('pageshow', onPageShow);
+
+    // Optional Battery Status API (Android Chrome) to automatically conserve power under 20%
+    interface BatteryManagerLike {
+      level: number;
+      charging: boolean;
+      addEventListener(type: string, listener: () => void): void;
+      removeEventListener(type: string, listener: () => void): void;
+    }
+    let batteryManager: BatteryManagerLike | null = null;
+    const updateBatteryState = () => {
+      if (!batteryManager) return;
+      isLowBattery =
+        prefersSaveData || (!batteryManager.charging && batteryManager.level <= 0.2);
+    };
+    const navBattery = navigator as Navigator & {
+      getBattery?: () => Promise<BatteryManagerLike>;
+    };
+    if (typeof navBattery.getBattery === 'function') {
+      navBattery
+        .getBattery()
+        .then((bm) => {
+          if (disposed) return;
+          batteryManager = bm;
+          updateBatteryState();
+          bm.addEventListener('levelchange', updateBatteryState);
+          bm.addEventListener('chargingchange', updateBatteryState);
+        })
+        .catch(() => {
+          // Battery API unavailable
+        });
+    }
+
+    let intersectionObserver: IntersectionObserver | null = null;
+    if (typeof IntersectionObserver !== 'undefined') {
+      intersectionObserver = new IntersectionObserver(
+        (entries) => {
+          const entry = entries[0];
+          if (!entry) return;
+          isVisible = entry.isIntersecting;
+          if (shouldRun()) {
+            startLoop();
+          } else {
+            stopLoop();
+          }
+        },
+        {threshold: 0.05}
+      );
+      intersectionObserver.observe(container);
+    }
+
     startLoop();
 
     return () => {
       disposed = true;
+      requestStaticRenderRef.current = null;
       stopLoop();
+      if (contextFallbackTimer !== null) {
+        window.clearTimeout(contextFallbackTimer);
+      }
       document.removeEventListener('visibilitychange', onVisibilityChange);
+      window.removeEventListener('pagehide', onPageHide);
+      window.removeEventListener('pageshow', onPageShow);
+      if (batteryManager) {
+        batteryManager.removeEventListener('levelchange', updateBatteryState);
+        batteryManager.removeEventListener('chargingchange', updateBatteryState);
+      }
       intersectionObserver?.disconnect();
       resizeObserver.disconnect();
-      renderer.domElement.removeEventListener('pointermove', onPointerMove);
-      renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
+      if (!isCoarsePointer) {
+        renderer.domElement.removeEventListener('pointermove', onPointerMove);
+        renderer.domElement.removeEventListener('pointerleave', onPointerLeave);
+      }
       renderer.domElement.removeEventListener('webglcontextlost', onContextLost);
+      renderer.domElement.removeEventListener('webglcontextrestored', onContextRestored);
       geometries.forEach((g) => g.dispose());
       materials.forEach((m) => m.dispose());
       textures.forEach((t) => t.dispose());
@@ -931,11 +1075,29 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
   return (
     <div className="relative w-full h-[240px] sm:h-[300px] lg:h-[310px] rounded-3xl overflow-hidden border-2 border-[#6366F1]/25 dark:border-[#818CF8]/30 bg-[#EAE2F8] dark:bg-[#120D26] shadow-[0_8px_0_rgba(99,102,241,0.12)] dark:shadow-[0_8px_0_rgba(4,2,12,0.55)]">
       {webglUnavailable ? (
-        <div className="h-full w-full flex flex-col items-center justify-center gap-3 p-6 text-center">
-          <Disc3
-            className={`w-16 h-16 text-[#10B981] ${isPlaying ? 'animate-vinyl-spin' : ''}`}
-          />
-          <p className="font-display text-sm font-semibold text-[#1A1330] dark:text-[#FAF7FF]">
+        <div
+          onClick={onTogglePlay}
+          role="button"
+          tabIndex={0}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onTogglePlay?.();
+            }
+          }}
+          aria-label={
+            isPlaying
+              ? 'Mettre en pause l’extrait sur la platine disco'
+              : 'Lancer un extrait Deezer sur la platine disco'
+          }
+          className="h-full w-full flex flex-col items-center justify-center gap-3 p-6 pb-16 text-center cursor-pointer bg-gradient-to-br from-[#23194A] via-[#171133] to-[#101C2B]"
+        >
+          <div className="h-24 w-24 rounded-full bg-[#110D24] border-2 border-[#34D399]/50 shadow-lg flex items-center justify-center">
+            <Disc3
+              className={`w-14 h-14 text-[#34D399] ${isPlaying ? 'animate-vinyl-spin' : ''}`}
+            />
+          </div>
+          <p className="font-display text-sm font-semibold text-white">
             Platine disco ChronoBingo
           </p>
         </div>

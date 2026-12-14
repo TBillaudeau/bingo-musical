@@ -28,10 +28,12 @@ import {CURATED_PRESETS, PUBLIC_PRESETS} from './src/shared/presets.ts';
 import type {
   BingoCell,
   BingoTrack,
+  ClipDurationSec,
   GridSize,
   PublicPlayer,
   PublicRoomState,
   RoomEventBanner,
+  RoomReaction,
   RoomSettings,
   RoomStatus,
   SelfPlayerState,
@@ -40,9 +42,12 @@ import type {
   WinnerRecord,
 } from './src/types/bingo.ts';
 import {
+  computeNearBingo,
   evaluateBingoCard,
   generateBingoCard,
   getRequiredTrackCount,
+  sanitizeAvatarEmoji,
+  sanitizeReactionEmoji,
   shuffleArray,
 } from './src/utils/bingoLogic.ts';
 
@@ -129,7 +134,9 @@ const AVATAR_COLORS = [
 
 interface ServerPlayer {
   id: string;
+  token: string;
   name: string;
+  avatarEmoji: string;
   isHost: boolean;
   connected: boolean;
   avatarColor: string;
@@ -138,6 +145,8 @@ interface ServerPlayer {
   winningLineIndices: number[];
   hasWon: boolean;
   winRank?: number;
+  claimedLineCount: number;
+  claimedFullHouse: boolean;
   customCardSaved: boolean;
   socket: WebSocket | null;
 }
@@ -161,8 +170,34 @@ interface ServerRoom {
   updatedAt: number;
 }
 
+const MAX_ACTIVE_ROOMS = 250;
+const MAX_ROOM_POOL_TRACKS = 200;
+const PROD_CSP_POLICY =
+  "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https://*.dzcdn.net https://*.deezer.com; media-src 'self' blob: https://*.dzcdn.net; connect-src 'self' https: wss: ws:; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'";
+
+function safeTokenEqual(provided: string, expected: string): boolean {
+  if (!provided || !expected) return false;
+  const hashA = crypto.createHash('sha256').update(provided).digest();
+  const hashB = crypto.createHash('sha256').update(expected).digest();
+  return crypto.timingSafeEqual(hashA, hashB);
+}
+
 const rooms = new Map<string, ServerRoom>();
 const socketMeta = new WeakMap<WebSocket, {roomCode: string; playerId: string}>();
+const socketRateState = new WeakMap<WebSocket, {windowStart: number; count: number}>();
+
+function isSocketRateLimited(ws: WebSocket): boolean {
+  const now = Date.now();
+  const windowMs = 10_000;
+  const maxMsgs = 45;
+  const current = socketRateState.get(ws);
+  if (!current || now - current.windowStart >= windowMs) {
+    socketRateState.set(ws, {windowStart: now, count: 1});
+    return false;
+  }
+  current.count += 1;
+  return current.count > maxMsgs;
+}
 
 const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 
@@ -192,6 +227,11 @@ function sanitizeGridSize(raw: unknown): GridSize {
 function sanitizeWinMode(raw: unknown): WinMode {
   if (raw === 'line' || raw === 'two_lines' || raw === 'full_house') return raw;
   return 'line';
+}
+
+function sanitizeClipDuration(raw: unknown): ClipDurationSec {
+  if (raw === 10 || raw === 15 || raw === 20 || raw === 30) return raw;
+  return 30;
 }
 
 function buildCustomCard(rawCells: unknown[], gridSize: GridSize): BingoCell[] | null {
@@ -224,6 +264,7 @@ function mergeTracksIntoRoomPool(room: ServerRoom, extraTracks: BingoTrack[]): v
   const existingIds = new Set(room.pool.map((t) => t.id));
   const added: BingoTrack[] = [];
   for (const t of extraTracks) {
+    if (room.pool.length >= MAX_ROOM_POOL_TRACKS) break;
     if (!existingIds.has(t.id)) {
       existingIds.add(t.id);
       room.pool.push(t);
@@ -264,10 +305,18 @@ function buildPublicRoomState(room: ServerRoom): PublicRoomState {
     isHost: p.isHost,
     connected: p.connected,
     avatarColor: p.avatarColor,
+    avatarEmoji: p.avatarEmoji,
     markedCount: p.markedIndices.length,
     totalCells: room.settings.gridSize * room.settings.gridSize,
     hasWon: p.hasWon,
     winRank: p.winRank,
+    nearBingo: computeNearBingo(
+      p.card,
+      p.markedIndices,
+      room.settings.gridSize,
+      room.settings.winMode,
+      p.hasWon
+    ),
     customCardSaved: p.customCardSaved,
   }));
 
@@ -294,17 +343,28 @@ function buildSelfState(player: ServerPlayer): SelfPlayerState {
   return {
     id: player.id,
     name: player.name,
+    avatarEmoji: player.avatarEmoji,
     isHost: player.isHost,
     card: player.card,
     markedIndices: player.markedIndices,
     winningLineIndices: player.winningLineIndices,
     customCardSaved: player.customCardSaved,
+    claimedLineCount: player.claimedLineCount,
+    claimedFullHouse: player.claimedFullHouse,
   };
 }
 
 function sendJson(ws: WebSocket | null, payload: ServerMessage): void {
   if (!ws || ws.readyState !== WebSocket.OPEN) return;
   ws.send(JSON.stringify(payload));
+}
+
+function broadcastReaction(room: ServerRoom, reaction: RoomReaction): void {
+  for (const player of room.players.values()) {
+    if (player.socket && player.socket.readyState === WebSocket.OPEN) {
+      sendJson(player.socket, {type: 'room:reaction', reaction});
+    }
+  }
 }
 
 function broadcastRoom(room: ServerRoom): void {
@@ -339,6 +399,23 @@ setInterval(cleanupStaleRooms, 15 * 60 * 1000);
 
 async function startServer(): Promise<void> {
   const app = express();
+  const isProd = process.env.NODE_ENV === 'production';
+  app.disable('x-powered-by');
+  app.set('trust proxy', 1);
+
+  app.use((_req, res, next) => {
+    res.setHeader('X-Content-Type-Options', 'nosniff');
+    res.setHeader('Referrer-Policy', 'strict-origin-when-cross-origin');
+    res.setHeader(
+      'Permissions-Policy',
+      'microphone=(self), camera=(), geolocation=(), payment=(), usb=()'
+    );
+    if (isProd) {
+      res.setHeader('Content-Security-Policy', PROD_CSP_POLICY);
+    }
+    next();
+  });
+
   const defaultJsonParser = express.json({limit: '256kb'});
   const ambientAudioJsonParser = express.json({limit: '1.5mb'});
 
@@ -656,11 +733,17 @@ async function startServer(): Promise<void> {
     });
   });
 
-  const isProd = process.env.NODE_ENV === 'production';
+  const server = http.createServer(app);
+  const hmrDisabled = process.env.DISABLE_HMR === 'true';
+
   if (!isProd) {
     const {createServer: createViteServer} = await import('vite');
     const vite = await createViteServer({
-      server: {middlewareMode: true},
+      server: {
+        middlewareMode: true,
+        ws: {server},
+        hmr: hmrDisabled ? false : {server},
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -681,37 +764,86 @@ async function startServer(): Promise<void> {
     });
   }
 
-  const server = http.createServer(app);
   const wss = new WebSocketServer({noServer: true, maxPayload: 256 * 1024});
 
   server.on('upgrade', (request, socket, head) => {
     const urlObj = new URL(request.url || '/', `http://${request.headers.host || 'localhost'}`);
-    if (urlObj.pathname === '/ws') {
-      wss.handleUpgrade(request, socket, head, (ws) => {
-        wss.emit('connection', ws, request);
-      });
-    } else {
+    if (urlObj.pathname !== '/ws') {
+      const proto = String(request.headers['sec-websocket-protocol'] || '');
+      if (!isProd && proto.includes('vite-hmr')) {
+        return;
+      }
       socket.destroy();
+      return;
     }
+
+    const originHeader = request.headers.origin;
+    if (originHeader) {
+      let originAllowed = false;
+      if (ALLOWED_ORIGIN && originHeader === ALLOWED_ORIGIN) {
+        originAllowed = true;
+      } else {
+        try {
+          const parsedOrigin = new URL(originHeader);
+          if (parsedOrigin.host === request.headers.host) {
+            originAllowed = true;
+          }
+        } catch {
+          originAllowed = false;
+        }
+      }
+      if (!originAllowed) {
+        socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+        socket.destroy();
+        return;
+      }
+    }
+
+    wss.handleUpgrade(request, socket, head, (ws) => {
+      wss.emit('connection', ws, request);
+    });
   });
 
   wss.on('connection', (ws) => {
     ws.on('message', (rawBuf) => {
+      const rawText = rawBuf.toString('utf8');
+      if (rawText === '{"type":"ping"}') {
+        sendJson(ws, {type: 'pong', ts: Date.now()});
+        return;
+      }
+
+      if (isSocketRateLimited(ws)) {
+        sendJson(ws, {type: 'error', message: 'Trop de requêtes envoyées. Patientez un instant.'});
+        return;
+      }
+
       let msg: Record<string, unknown>;
       try {
-        msg = JSON.parse(rawBuf.toString('utf8')) as Record<string, unknown>;
+        msg = JSON.parse(rawText) as Record<string, unknown>;
       } catch {
         sendJson(ws, {type: 'error', message: 'Message invalide.'});
         return;
       }
 
       const action = typeof msg.type === 'string' ? msg.type : '';
+      if (action === 'ping') {
+        sendJson(ws, {type: 'pong', ts: Date.now()});
+        return;
+      }
 
       if (action === 'room:create') {
-        if (rooms.size >= 200) {
+        if (rooms.size >= MAX_ACTIVE_ROOMS) {
           cleanupStaleRooms();
         }
+        if (rooms.size >= MAX_ACTIVE_ROOMS) {
+          sendJson(ws, {
+            type: 'error',
+            message: 'Le serveur héberge déjà le maximum de salons actifs. Réessayez dans un instant.',
+          });
+          return;
+        }
         const hostName = sanitizeNickname(msg.playerName, 'DJ Hôte');
+        const hostEmoji = sanitizeAvatarEmoji(msg.avatarEmoji, '🎧');
         const playlistTitle = sanitizeNickname(msg.playlistTitle, 'Bingo Musical');
         const gridSize = sanitizeGridSize(msg.gridSize);
         const winMode = sanitizeWinMode(msg.winMode);
@@ -720,6 +852,8 @@ async function startServer(): Promise<void> {
         const playerAudio = ambientMode ? false : Boolean(msg.playerAudio);
         const hostPlays = ambientMode ? true : msg.hostPlays !== false;
         const customCardMode = Boolean(msg.customCardMode);
+        const clipDurationSec = sanitizeClipDuration(msg.clipDurationSec);
+        const autoRevealLastSec = msg.autoRevealLastSec !== false;
 
         const rawTracks = Array.isArray(msg.tracks) ? msg.tracks : [];
         const validTracks = rawTracks
@@ -740,7 +874,10 @@ async function startServer(): Promise<void> {
               .filter((t): t is BingoTrack => t !== null)
           : [];
 
-        const uniquePool = deduplicateTracks([...customCardTracks, ...validTracks]);
+        const uniquePool = deduplicateTracks([...customCardTracks, ...validTracks]).slice(
+          0,
+          MAX_ROOM_POOL_TRACKS
+        );
         const minNeeded = hostCustomCard
           ? gridSize === 5
             ? 24
@@ -757,6 +894,7 @@ async function startServer(): Promise<void> {
 
         const code = generateRoomCode();
         const hostId = crypto.randomUUID();
+        const hostPlayerToken = crypto.randomBytes(16).toString('hex');
         const hostToken = crypto.randomBytes(16).toString('hex');
         const settings: RoomSettings = {
           gridSize,
@@ -766,11 +904,15 @@ async function startServer(): Promise<void> {
           hostPlays,
           customCardMode,
           ambientMode,
+          clipDurationSec,
+          autoRevealLastSec,
         };
 
         const hostPlayer: ServerPlayer = {
           id: hostId,
+          token: hostPlayerToken,
           name: hostName,
+          avatarEmoji: hostEmoji,
           isHost: true,
           connected: true,
           avatarColor: AVATAR_COLORS[0],
@@ -778,6 +920,8 @@ async function startServer(): Promise<void> {
           markedIndices: createInitialMarked(gridSize),
           winningLineIndices: [],
           hasWon: false,
+          claimedLineCount: 0,
+          claimedFullHouse: false,
           customCardSaved: Boolean(hostCustomCard),
           socket: ws,
         };
@@ -797,14 +941,7 @@ async function startServer(): Promise<void> {
           audioTimestamp: Date.now(),
           players: new Map([[hostId, hostPlayer]]),
           winners: [],
-          lastEvent: {
-            id: crypto.randomUUID(),
-            type: 'info',
-            message: customCardMode
-              ? `Salon ${code} ouvert ! Chacun peut choisir et ordonner ses titres sur sa grille avant le départ.`
-              : `Salon ${code} ouvert par ${hostName}. Partagez le code à vos amis !`,
-            timestamp: Date.now(),
-          },
+          lastEvent: null,
           updatedAt: Date.now(),
         };
 
@@ -815,6 +952,7 @@ async function startServer(): Promise<void> {
           type: 'room:joined',
           room: buildPublicRoomState(room),
           self: buildSelfState(hostPlayer),
+          playerToken: hostPlayerToken,
           hostToken,
         });
         return;
@@ -833,12 +971,21 @@ async function startServer(): Promise<void> {
 
         const existingPlayerId =
           typeof msg.playerId === 'string' ? msg.playerId : '';
+        const providedPlayerToken =
+          typeof msg.playerToken === 'string' ? msg.playerToken : '';
         const providedHostToken =
           typeof msg.hostToken === 'string' ? msg.hostToken : '';
 
         if (existingPlayerId && room.players.has(existingPlayerId)) {
           const existing = room.players.get(existingPlayerId)!;
-          if (existing.isHost && providedHostToken !== room.hostToken) {
+          if (!safeTokenEqual(providedPlayerToken, existing.token)) {
+            sendJson(ws, {
+              type: 'error',
+              message: 'Reconnexion refusée : jeton de session invalide.',
+            });
+            return;
+          }
+          if (existing.isHost && !safeTokenEqual(providedHostToken, room.hostToken)) {
             sendJson(ws, {type: 'error', message: 'Reconnexion hôte refusée.'});
             return;
           }
@@ -849,6 +996,7 @@ async function startServer(): Promise<void> {
             type: 'room:joined',
             room: buildPublicRoomState(room),
             self: buildSelfState(existing),
+            playerToken: existing.token,
             ...(existing.isHost ? {hostToken: room.hostToken} : {}),
           });
           broadcastRoom(room);
@@ -867,10 +1015,14 @@ async function startServer(): Promise<void> {
           msg.playerName,
           `Joueur ${room.players.size + 1}`
         );
+        const playerEmoji = sanitizeAvatarEmoji(msg.avatarEmoji, '🎤');
         const playerId = crypto.randomUUID();
+        const playerToken = crypto.randomBytes(16).toString('hex');
         const player: ServerPlayer = {
           id: playerId,
+          token: playerToken,
           name: playerName,
+          avatarEmoji: playerEmoji,
           isHost: false,
           connected: true,
           avatarColor: AVATAR_COLORS[room.players.size % AVATAR_COLORS.length],
@@ -878,6 +1030,8 @@ async function startServer(): Promise<void> {
           markedIndices: createInitialMarked(room.settings.gridSize),
           winningLineIndices: [],
           hasWon: false,
+          claimedLineCount: 0,
+          claimedFullHouse: false,
           customCardSaved: false,
           socket: ws,
         };
@@ -895,6 +1049,7 @@ async function startServer(): Promise<void> {
           type: 'room:joined',
           room: buildPublicRoomState(room),
           self: buildSelfState(player),
+          playerToken,
         });
         broadcastRoom(room);
         return;
@@ -917,7 +1072,22 @@ async function startServer(): Promise<void> {
 
       const isAuthorizedHost =
         player.isHost &&
-        (typeof msg.hostToken !== 'string' || msg.hostToken === room.hostToken);
+        typeof msg.hostToken === 'string' &&
+        safeTokenEqual(msg.hostToken, room.hostToken);
+
+      if (action === 'game:reaction') {
+        const emoji = sanitizeReactionEmoji(msg.emoji);
+        if (!emoji) return;
+        broadcastReaction(room, {
+          id: crypto.randomUUID(),
+          playerId: player.id,
+          playerName: player.name,
+          avatarEmoji: player.avatarEmoji,
+          emoji,
+          timestamp: Date.now(),
+        });
+        return;
+      }
 
       // Player sets their own custom tracks & exact grid order in lobby
       if (action === 'game:set_custom_card') {
@@ -1066,21 +1236,6 @@ async function startServer(): Promise<void> {
           });
           return;
         }
-        if (player.hasWon) {
-          sendJson(ws, {
-            type: 'claim:result',
-            feedback: {
-              id: crypto.randomUUID(),
-              valid: true,
-              message: 'Déjà validé !',
-              detail: `Vous avez déjà décroché la place #${player.winRank ?? 1} sur cette manche.`,
-              rank: player.winRank,
-              timestamp: Date.now(),
-            },
-          });
-          return;
-        }
-
         const result = evaluateBingoCard(
           player.card,
           player.markedIndices,
@@ -1090,26 +1245,80 @@ async function startServer(): Promise<void> {
           room.settings.ambientMode
         );
 
-        if (result.valid) {
-          player.hasWon = true;
-          player.winningLineIndices = result.winningLineIndices;
-          const rank = room.winners.length + 1;
-          player.winRank = rank;
-          room.winners.push({
-            playerId: player.id,
-            playerName: player.name,
-            rank,
-            wonAt: Date.now(),
-            winningLineIndices: result.winningLineIndices,
+        const isSubsequentClaim = player.hasWon;
+        const hasNewFullHouse = result.isFullHouse && !player.claimedFullHouse;
+        const hasNewLines = result.validLineCount > player.claimedLineCount;
+
+        if (isSubsequentClaim && player.claimedFullHouse) {
+          sendJson(ws, {
+            type: 'claim:result',
+            feedback: {
+              id: crypto.randomUUID(),
+              valid: true,
+              message: 'Carton plein déjà validé !',
+              detail: 'Toutes vos lignes et votre carton plein sont déjà validés sur cette manche.',
+              rank: player.winRank,
+              timestamp: Date.now(),
+            },
           });
+          return;
+        }
+
+        const isValidClaim = isSubsequentClaim
+          ? hasNewFullHouse || hasNewLines
+          : result.valid;
+
+        if (isValidClaim) {
+          player.winningLineIndices = result.winningLineIndices;
+          player.claimedLineCount = Math.max(player.claimedLineCount, result.validLineCount);
+          if (result.isFullHouse) {
+            player.claimedFullHouse = true;
+          }
+
+          let rank = player.winRank;
+          if (!player.hasWon) {
+            player.hasWon = true;
+            rank = room.winners.length + 1;
+            player.winRank = rank;
+            room.winners.push({
+              playerId: player.id,
+              playerName: player.name,
+              rank,
+              wonAt: Date.now(),
+              winningLineIndices: result.winningLineIndices,
+            });
+          } else {
+            const existingWinner = room.winners.find((w) => w.playerId === player.id);
+            if (existingWinner) {
+              existingWinner.winningLineIndices = result.winningLineIndices;
+            }
+          }
+
           room.audioPlaying = false;
+
+          const lineLabel = `${result.validLineCount} ligne${result.validLineCount > 1 ? 's' : ''}`;
+          const headline = result.isFullHouse
+            ? 'CARTON PLEIN !'
+            : isSubsequentClaim
+              ? result.validLineCount === 2
+                ? 'DOUBLE BINGO !'
+                : result.validLineCount === 3
+                  ? 'TRIPLE BINGO !'
+                  : `NOUVEAU BINGO (${lineLabel}) !`
+              : rank === 1
+                ? 'BINGO ! Vous gagnez !'
+                : `BINGO ! ${rank}e place !`;
+
           room.lastEvent = {
             id: crypto.randomUUID(),
             type: 'bingo',
-            message:
-              rank === 1
-                ? `BINGO VALIDÉ ! ${player.name} remporte la partie !`
-                : `BINGO ! ${player.name} décroche la ${rank}e place !`,
+            message: result.isFullHouse
+              ? `CARTON PLEIN ! ${player.name} a complété toute sa grille !`
+              : isSubsequentClaim
+                ? `NOUVEAU BINGO pour ${player.name} (${lineLabel}) !`
+                : rank === 1
+                  ? `BINGO VALIDÉ ! ${player.name} remporte la partie !`
+                  : `BINGO ! ${player.name} décroche la ${rank}e place !`,
             timestamp: Date.now(),
           };
 
@@ -1123,10 +1332,14 @@ async function startServer(): Promise<void> {
             feedback: {
               id: crypto.randomUUID(),
               valid: true,
-              message: rank === 1 ? 'BINGO ! Vous gagnez !' : `BINGO ! ${rank}e place !`,
-              detail: room.settings.ambientMode
-                ? 'Votre combinaison est validée en mode Boîte de nuit / Live !'
-                : 'Toutes les cases de votre objectif ont bien été jouées par le DJ.',
+              message: headline,
+              detail: result.isFullHouse
+                ? 'Incroyable ! Toute votre grille est entièrement validée.'
+                : isSubsequentClaim
+                  ? `Nouvelle combinaison validée ! Vous totalisez maintenant ${lineLabel}.`
+                  : room.settings.ambientMode
+                    ? 'Votre combinaison est validée en mode Boîte de nuit / Live !'
+                    : 'Toutes les cases de votre objectif ont bien été jouées par le DJ.',
               rank,
               winningTracks,
               timestamp: Date.now(),
@@ -1144,9 +1357,11 @@ async function startServer(): Promise<void> {
           const detail =
             result.falseMarksCount > 0
               ? `Attention : ${result.falseMarksCount} case${result.falseMarksCount > 1 ? 's cochées n’ont' : ' cochée n’a'} pas encore été tirée${result.falseMarksCount > 1 ? 's' : ''} par le DJ ! Vérifiez l’historique des titres.`
-              : room.settings.ambientMode
-                ? `Objectif non atteint : il faut ${neededLabel} entièrement cochée.`
-                : `Objectif non atteint : il faut ${neededLabel} entièrement cochée avec des titres déjà passés.`;
+              : isSubsequentClaim
+                ? `Vous avez déjà validé ${player.claimedLineCount} ligne${player.claimedLineCount > 1 ? 's' : ''}. Complétez une nouvelle ligne, colonne ou diagonale pour recrier Bingo !`
+                : room.settings.ambientMode
+                  ? `Objectif non atteint : il faut ${neededLabel} entièrement cochée.`
+                  : `Objectif non atteint : il faut ${neededLabel} entièrement cochée avec des titres déjà passés.`;
 
           room.lastEvent = {
             id: crypto.randomUUID(),
@@ -1154,7 +1369,9 @@ async function startServer(): Promise<void> {
             message:
               result.falseMarksCount > 0
                 ? `${player.name} a crié BINGO trop vite (${result.falseMarksCount} case${result.falseMarksCount > 1 ? 's' : ''} non encore jouée${result.falseMarksCount > 1 ? 's' : ''}) !`
-                : `${player.name} a crié BINGO, mais l’objectif n’est pas encore atteint !`,
+                : isSubsequentClaim
+                  ? `${player.name} tente une nouvelle ligne, mais elle n'est pas encore complète !`
+                  : `${player.name} a crié BINGO, mais l’objectif n’est pas encore atteint !`,
             timestamp: Date.now(),
           };
 
@@ -1163,7 +1380,7 @@ async function startServer(): Promise<void> {
             feedback: {
               id: crypto.randomUUID(),
               valid: false,
-              message: result.falseMarksCount > 0 ? 'Faux Bingo !' : 'Pas encore Bingo !',
+              message: result.falseMarksCount > 0 ? 'Faux Bingo !' : 'Pas encore de nouvelle ligne !',
               detail,
               timestamp: Date.now(),
             },
@@ -1199,6 +1416,8 @@ async function startServer(): Promise<void> {
           p.winningLineIndices = [];
           p.hasWon = false;
           p.winRank = undefined;
+          p.claimedLineCount = 0;
+          p.claimedFullHouse = false;
         }
 
         if (
