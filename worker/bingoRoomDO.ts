@@ -1,27 +1,30 @@
-import {deduplicateTracks, sanitizeClientTrack} from '../src/shared/deezer.ts';
-import type {
-  BingoCell,
-  BingoTrack,
-  ClipDurationSec,
-  GridSize,
-  PublicPlayer,
-  PublicRoomState,
-  RoomEventBanner,
-  RoomReaction,
-  RoomSettings,
-  RoomStatus,
-  SelfPlayerState,
-  ServerMessage,
-  WinMode,
-  WinnerRecord,
-} from '../src/types/bingo.ts';
 import {
-  computeNearBingo,
-  evaluateBingoCard,
+  AVATAR_COLORS,
+  HOST_DISCONNECT_TRANSFER_MS,
+  ROOM_TTL_MS,
+  applyCellMark,
+  applyDrawNextTrack,
+  applyResetRound,
+  applyStartGame,
+  buildCustomCard,
+  buildPublicRoomState as buildSharedPublicRoomState,
+  buildSelfState,
+  createInitialMarked,
+  mergeTracksIntoRoomPool,
+  parseRoomCreatePayload,
+  processBingoClaim,
+  sanitizeNickname,
+  type EnginePlayer,
+  type EngineRoomCore,
+} from '../src/shared/roomEngine.ts';
+import type {BingoTrack, PublicRoomState, RoomReaction, ServerMessage} from '../src/types/bingo.ts';
+import {
   generateBingoCard,
-  getRequiredTrackCount,
+  generateLateJoinCard,
+  pickBalancedTeamId,
   sanitizeAvatarEmoji,
   sanitizeReactionEmoji,
+  sanitizeTeamId,
   shuffleArray,
 } from '../src/utils/bingoLogic.ts';
 
@@ -63,56 +66,17 @@ export interface DurableObjectStateLike {
   setWebSocketAutoResponse?(pair: unknown): void;
 }
 
-interface PersistedPlayer {
-  id: string;
-  token: string;
-  name: string;
-  avatarEmoji: string;
-  isHost: boolean;
-  connected: boolean;
-  avatarColor: string;
-  card: BingoCell[];
-  markedIndices: number[];
-  winningLineIndices: number[];
-  hasWon: boolean;
-  winRank?: number;
-  claimedLineCount: number;
-  claimedFullHouse: boolean;
-  customCardSaved: boolean;
-}
+type PersistedPlayer = EnginePlayer;
 
-interface PersistedRoom {
-  code: string;
-  hostId: string;
-  hostToken: string;
-  playlistTitle: string;
-  settings: RoomSettings;
-  status: RoomStatus;
-  pool: BingoTrack[];
-  drawOrder: BingoTrack[];
-  drawnTrackIds: number[];
-  currentTrackRevealed: boolean;
-  audioPlaying: boolean;
-  audioTimestamp: number;
+interface PersistedRoom extends EngineRoomCore {
   players: PersistedPlayer[];
-  winners: WinnerRecord[];
-  lastEvent: RoomEventBanner | null;
-  updatedAt: number;
 }
 
-const AVATAR_COLORS = [
-  '#059669',
-  '#6366F1',
-  '#10B981',
-  '#7C3AED',
-  '#0D9488',
-  '#4F46E5',
-  '#0284C7',
-  '#8B5CF6',
-];
+type StoredRoomDoc = Omit<PersistedRoom, 'pool' | 'drawOrder'> & {
+  pool?: BingoTrack[];
+  drawOrder: Array<number | BingoTrack>;
+};
 
-const MAX_ROOM_POOL_TRACKS = 200;
-const ROOM_TTL_MS = 3 * 60 * 60 * 1000;
 const WS_OPEN = 1;
 
 function randomHex(byteCount: number): string {
@@ -137,64 +101,20 @@ async function safeTokenEqual(provided: string, expected: string): Promise<boole
   return diff === 0;
 }
 
-function sanitizeNickname(raw: unknown, fallback: string): string {
-  if (typeof raw !== 'string') return fallback;
-  const cleaned = raw.replace(/\s+/g, ' ').trim().slice(0, 24);
-  return cleaned || fallback;
-}
-
-function sanitizeGridSize(raw: unknown): GridSize {
-  if (raw === 3 || raw === 4 || raw === 5) return raw;
-  return 4;
-}
-
-function sanitizeWinMode(raw: unknown): WinMode {
-  if (raw === 'line' || raw === 'two_lines' || raw === 'full_house') return raw;
-  return 'line';
-}
-
-function sanitizeClipDuration(raw: unknown): ClipDurationSec {
-  if (raw === 10 || raw === 15 || raw === 20 || raw === 30) return raw;
-  return 30;
-}
-
-function createInitialMarked(gridSize: GridSize): number[] {
-  return gridSize === 5 ? [12] : [];
-}
-
-function buildCustomCard(rawCells: unknown[], gridSize: GridSize): BingoCell[] | null {
-  const totalCells = gridSize * gridSize;
-  const hasFreeCenter = gridSize === 5;
-  const centerIndex = Math.floor(totalCells / 2);
-
-  if (!Array.isArray(rawCells) || rawCells.length !== totalCells) return null;
-
-  const usedIds = new Set<number>();
-  const cells: BingoCell[] = [];
-
-  for (let i = 0; i < totalCells; i++) {
-    if (hasFreeCenter && i === centerIndex) {
-      cells.push({index: i, isFree: true, track: null});
-      continue;
-    }
-    const track = sanitizeClientTrack(rawCells[i]);
-    if (!track || usedIds.has(track.id)) {
-      return null;
-    }
-    usedIds.add(track.id);
-    cells.push({index: i, isFree: false, track});
-  }
-
-  return cells;
-}
-
 export class BingoRoomDO {
   private readonly state: DurableObjectStateLike;
   private room: PersistedRoom | null = null;
   private loaded = false;
+  private poolDirty = false;
+  private persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private lastAlarmTarget = 0;
   private readonly socketsByPlayer = new Map<string, CFWebSocket>();
   private readonly playerBySocket = new Map<CFWebSocket, string>();
   private readonly rateBySocket = new WeakMap<CFWebSocket, {windowStart: number; count: number}>();
+  private readonly reactionRateBySocket = new WeakMap<
+    CFWebSocket,
+    {windowStart: number; count: number}
+  >();
 
   constructor(state: DurableObjectStateLike) {
     this.state = state;
@@ -259,43 +179,138 @@ export class BingoRoomDO {
     this.writeAttachment(ws, {playerId, ...(allocatedCode ? {allocatedCode} : {})});
   }
 
+  private normalizeDrawOrder(
+    rawOrder: Array<number | BingoTrack> | undefined,
+    pool: BingoTrack[]
+  ): number[] {
+    if (!Array.isArray(rawOrder) || rawOrder.length === 0) {
+      return pool.map((t) => t.id);
+    }
+    const ids: number[] = [];
+    for (const item of rawOrder) {
+      if (typeof item === 'number' && Number.isInteger(item)) {
+        ids.push(item);
+      } else if (item && typeof item === 'object' && typeof item.id === 'number') {
+        ids.push(item.id);
+      }
+    }
+    return ids.length > 0 ? ids : pool.map((t) => t.id);
+  }
+
   private async ensureLoaded(): Promise<void> {
     if (this.loaded) return;
     this.loaded = true;
-    const saved = await this.state.storage.get<PersistedRoom>('room');
+    const [saved, savedPool] = await Promise.all([
+      this.state.storage.get<StoredRoomDoc>('room'),
+      this.state.storage.get<BingoTrack[]>('pool'),
+    ]);
     if (saved) {
       if (Date.now() - saved.updatedAt > ROOM_TTL_MS) {
-        await this.state.storage.delete('room');
+        await Promise.all([
+          this.state.storage.delete('room'),
+          this.state.storage.delete('pool'),
+        ]);
         this.room = null;
       } else {
+        const pool = Array.isArray(savedPool) && savedPool.length > 0
+          ? savedPool
+          : Array.isArray(saved.pool)
+            ? saved.pool
+            : [];
         for (const p of saved.players) {
           p.connected = this.socketsByPlayer.has(p.id);
         }
-        this.room = saved;
+        this.room = {
+          ...saved,
+          pool,
+          drawOrder: this.normalizeDrawOrder(saved.drawOrder, pool),
+        };
       }
     }
   }
 
-  private persist(): void {
-    if (!this.room) return;
-    this.room.updatedAt = Date.now();
-    void this.state.storage.put('room', this.room);
-    if (typeof this.state.storage.setAlarm === 'function') {
-      void this.state.storage.setAlarm(this.room.updatedAt + ROOM_TTL_MS);
+  private scheduleNextAlarm(room: PersistedRoom, force = false): void {
+    if (typeof this.state.storage.setAlarm !== 'function') return;
+    let nextWake = room.updatedAt + ROOM_TTL_MS;
+    if (room.hostDisconnectedAt && !this.socketsByPlayer.has(room.hostId)) {
+      const hasConnectedCandidate = room.players.some(
+        (p) => p.id !== room.hostId && this.socketsByPlayer.has(p.id)
+      );
+      if (hasConnectedCandidate) {
+        const hostTransferAt = room.hostDisconnectedAt + HOST_DISCONNECT_TRANSFER_MS;
+        nextWake = Math.min(nextWake, Math.max(Date.now() + 500, hostTransferAt));
+      }
+    }
+    if (
+      force ||
+      this.lastAlarmTarget === 0 ||
+      nextWake < this.lastAlarmTarget ||
+      Math.abs(nextWake - this.lastAlarmTarget) > 60_000
+    ) {
+      this.lastAlarmTarget = nextWake;
+      void this.state.storage.setAlarm(nextWake);
     }
   }
 
-  async alarm(): Promise<void> {
-    const saved = await this.state.storage.get<PersistedRoom>('room');
-    if (!saved) {
-      this.room = null;
+  private flushPersist(forceAlarm = false): void {
+    if (this.persistTimer !== null) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = null;
+    }
+    if (!this.room) return;
+    this.room.updatedAt = Date.now();
+    const {pool, ...roomWithoutPool} = this.room;
+    void this.state.storage.put('room', roomWithoutPool);
+    if (this.poolDirty) {
+      this.poolDirty = false;
+      void this.state.storage.put('pool', pool);
+    }
+    this.scheduleNextAlarm(this.room, forceAlarm);
+  }
+
+  private persist(immediate = true): void {
+    if (!this.room) return;
+    this.room.updatedAt = Date.now();
+    if (immediate) {
+      this.flushPersist();
       return;
     }
-    const elapsed = Date.now() - saved.updatedAt;
+    if (this.persistTimer !== null) return;
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      this.flushPersist();
+    }, 800);
+  }
+
+  async alarm(): Promise<void> {
+    if (this.persistTimer !== null) {
+      this.flushPersist();
+    }
+    await this.ensureLoaded();
+    const saved = this.room;
+    if (!saved) {
+      this.room = null;
+      this.lastAlarmTarget = 0;
+      if (typeof this.state.storage.deleteAlarm === 'function') {
+        await this.state.storage.deleteAlarm();
+      }
+      return;
+    }
+
+    const now = Date.now();
+    const elapsed = now - saved.updatedAt;
     if (elapsed >= ROOM_TTL_MS) {
-      await this.state.storage.delete('room');
+      await Promise.all([
+        this.state.storage.delete('room'),
+        this.state.storage.delete('pool'),
+      ]);
+      if (typeof this.state.storage.deleteAlarm === 'function') {
+        await this.state.storage.deleteAlarm();
+      }
       this.room = null;
       this.loaded = true;
+      this.poolDirty = false;
+      this.lastAlarmTarget = 0;
       const openSockets =
         typeof this.state.getWebSockets === 'function'
           ? this.state.getWebSockets()
@@ -309,9 +324,27 @@ export class BingoRoomDO {
       }
       this.socketsByPlayer.clear();
       this.playerBySocket.clear();
-    } else if (typeof this.state.storage.setAlarm === 'function') {
-      await this.state.storage.setAlarm(saved.updatedAt + ROOM_TTL_MS);
+      return;
     }
+
+    this.room = saved;
+    // Automatic host transfer after 12s offline even across DO hibernation
+    if (
+      saved.hostDisconnectedAt &&
+      !this.socketsByPlayer.has(saved.hostId) &&
+      now - saved.hostDisconnectedAt >= HOST_DISCONNECT_TRANSFER_MS
+    ) {
+      const candidate = this.findNextConnectedHostCandidate(saved.hostId);
+      if (candidate) {
+        this.promoteNewHost(
+          candidate,
+          `L’hôte s’est déconnecté — ${candidate.name} reprend automatiquement les platines DJ !`
+        );
+        return;
+      }
+    }
+
+    this.scheduleNextAlarm(saved, true);
   }
 
   private sendJson(ws: CFWebSocket | undefined, payload: ServerMessage): void {
@@ -323,99 +356,96 @@ export class BingoRoomDO {
     }
   }
 
-  private isRateLimited(ws: CFWebSocket): boolean {
+  private checkWindowLimit(
+    store: WeakMap<CFWebSocket, {windowStart: number; count: number}>,
+    ws: CFWebSocket,
+    maxMsgs: number,
+    windowMs: number
+  ): boolean {
     const now = Date.now();
-    const current = this.rateBySocket.get(ws);
-    if (!current || now - current.windowStart >= 10_000) {
-      this.rateBySocket.set(ws, {windowStart: now, count: 1});
+    const current = store.get(ws);
+    if (!current || now - current.windowStart >= windowMs) {
+      store.set(ws, {windowStart: now, count: 1});
       return false;
     }
     current.count += 1;
-    return current.count > 45;
+    return current.count > maxMsgs;
+  }
+
+  private isRateLimited(ws: CFWebSocket): boolean {
+    return this.checkWindowLimit(this.rateBySocket, ws, 45, 10_000);
+  }
+
+  private isReactionRateLimited(ws: CFWebSocket): boolean {
+    return this.checkWindowLimit(this.reactionRateBySocket, ws, 6, 5_000);
   }
 
   private buildPublicRoomState(room: PersistedRoom): PublicRoomState {
-    const drawnTracks: BingoTrack[] = [];
-    const poolById = new Map<number, BingoTrack>();
-    for (const t of room.pool) poolById.set(t.id, t);
-
-    for (const id of room.drawnTrackIds) {
-      const t = poolById.get(id);
-      if (t) drawnTracks.push(t);
-    }
-
-    const currentTrack =
-      drawnTracks.length > 0 ? drawnTracks[drawnTracks.length - 1] : null;
-    const drawnHistory =
-      drawnTracks.length > 1 ? drawnTracks.slice(0, -1).reverse() : [];
-
-    const players: PublicPlayer[] = room.players.map((p) => ({
-      id: p.id,
-      name: p.name,
-      isHost: p.isHost,
-      connected: this.socketsByPlayer.has(p.id),
-      avatarColor: p.avatarColor,
-      avatarEmoji: p.avatarEmoji,
-      markedCount: p.markedIndices.length,
-      totalCells: room.settings.gridSize * room.settings.gridSize,
-      hasWon: p.hasWon,
-      winRank: p.winRank,
-      nearBingo: computeNearBingo(
-        p.card,
-        p.markedIndices,
-        room.settings.gridSize,
-        room.settings.winMode,
-        p.hasWon
-      ),
-      customCardSaved: p.customCardSaved,
-    }));
-
-    return {
-      code: room.code,
-      playlistTitle: room.playlistTitle,
-      settings: room.settings,
-      status: room.status,
-      poolPreview: room.pool.slice(0, 60),
-      totalPoolCount: room.pool.length,
-      drawnCount: room.drawnTrackIds.length,
-      currentTrack,
-      currentTrackRevealed: room.currentTrackRevealed,
-      drawnHistory,
-      players,
-      winners: room.winners,
-      lastEvent: room.lastEvent,
-      audioPlaying: room.audioPlaying,
-      audioTimestamp: room.audioTimestamp,
-    };
+    return buildSharedPublicRoomState(room, room.players, (p) => this.socketsByPlayer.has(p.id));
   }
 
-  private buildSelfState(player: PersistedPlayer): SelfPlayerState {
-    return {
-      id: player.id,
-      name: player.name,
-      avatarEmoji: player.avatarEmoji,
-      isHost: player.isHost,
-      card: player.card,
-      markedIndices: player.markedIndices,
-      winningLineIndices: player.winningLineIndices,
-      customCardSaved: player.customCardSaved,
-      claimedLineCount: player.claimedLineCount,
-      claimedFullHouse: player.claimedFullHouse,
-    };
-  }
-
-  private broadcastRoom(): void {
+  private promoteNewHost(nextHost: PersistedPlayer, reasonMessage: string): void {
     if (!this.room) return;
-    this.persist();
+    for (const p of this.room.players) {
+      p.isHost = p.id === nextHost.id;
+    }
+    this.room.hostId = nextHost.id;
+    this.room.hostToken = randomHex(16);
+    this.room.hostDisconnectedAt = null;
+    this.room.lastEvent = {
+      id: crypto.randomUUID(),
+      type: 'info',
+      message: reasonMessage,
+      timestamp: Date.now(),
+    };
     const publicState = this.buildPublicRoomState(this.room);
+    const nextWs = this.socketsByPlayer.get(nextHost.id);
+    if (nextWs && nextWs.readyState === WS_OPEN) {
+      this.sendJson(nextWs, {
+        type: 'room:host_promoted',
+        hostToken: this.room.hostToken,
+        room: publicState,
+        self: buildSelfState(this.room, nextHost),
+      });
+    }
+    this.broadcastRoom();
+  }
+
+  private findNextConnectedHostCandidate(excludePlayerId?: string): PersistedPlayer | null {
+    if (!this.room) return null;
+    return (
+      this.room.players.find(
+        (p) => p.id !== excludePlayerId && this.socketsByPlayer.has(p.id)
+      ) ?? null
+    );
+  }
+
+  private broadcastRoom(options?: {debouncePersist?: boolean; full?: boolean}): void {
+    if (!this.room) return;
+    this.persist(!options?.debouncePersist);
+    const full = Boolean(options?.full);
+    const publicState = full
+      ? this.buildPublicRoomState(this.room)
+      : buildSharedPublicRoomState(
+          this.room,
+          this.room.players,
+          (p) => this.socketsByPlayer.has(p.id),
+          {includeHistory: false}
+        );
+    const roomJson = JSON.stringify(publicState);
     for (const player of this.room.players) {
       const ws = this.socketsByPlayer.get(player.id);
       if (ws && ws.readyState === WS_OPEN) {
-        this.sendJson(ws, {
-          type: 'room:state',
-          room: publicState,
-          self: this.buildSelfState(player),
-        });
+        const selfState = full
+          ? buildSelfState(this.room, player, true)
+          : buildSelfState(this.room, player, false);
+        try {
+          ws.send(
+            `{"type":"room:state","room":${roomJson},"self":${JSON.stringify(selfState)}}`
+          );
+        } catch {
+          // Ignore closed socket writes
+        }
       }
     }
   }
@@ -427,25 +457,8 @@ export class BingoRoomDO {
   }
 
   private mergeTracksIntoRoomPool(room: PersistedRoom, extraTracks: BingoTrack[]): void {
-    const existingIds = new Set(room.pool.map((t) => t.id));
-    const added: BingoTrack[] = [];
-    for (const t of extraTracks) {
-      if (room.pool.length >= MAX_ROOM_POOL_TRACKS) break;
-      if (!existingIds.has(t.id)) {
-        existingIds.add(t.id);
-        room.pool.push(t);
-        added.push(t);
-      }
-    }
-    if (added.length > 0) {
-      if (room.status === 'lobby') {
-        room.drawOrder = shuffleArray(room.pool);
-      } else {
-        const drawnCount = room.drawnTrackIds.length;
-        const alreadyDrawn = room.drawOrder.slice(0, drawnCount);
-        const remaining = shuffleArray([...room.drawOrder.slice(drawnCount), ...added]);
-        room.drawOrder = [...alreadyDrawn, ...remaining];
-      }
+    if (mergeTracksIntoRoomPool(room, extraTracks)) {
+      this.poolDirty = true;
     }
   }
 
@@ -548,10 +561,17 @@ export class BingoRoomDO {
     if (this.socketsByPlayer.get(playerId) === ws) {
       this.socketsByPlayer.delete(playerId);
       const player = this.room?.players.find((p) => p.id === playerId);
-      if (player) {
+      if (player && this.room) {
         player.connected = false;
+        if (player.isHost) {
+          this.room.hostDisconnectedAt = Date.now();
+        }
         this.broadcastRoom();
+      } else if (this.persistTimer !== null && this.socketsByPlayer.size === 0) {
+        this.flushPersist();
       }
+    } else if (this.persistTimer !== null && this.socketsByPlayer.size === 0) {
+      this.flushPersist();
     }
   }
 
@@ -596,55 +616,20 @@ export class BingoRoomDO {
     }
 
     if (action === 'room:create') {
-      const code = /^[A-Z0-9]{4}$/.test(allocatedCode) ? allocatedCode : 'BING';
-      const hostName = sanitizeNickname(msg.playerName, 'DJ Hôte');
-      const hostEmoji = sanitizeAvatarEmoji(msg.avatarEmoji, '🎧');
-      const playlistTitle = sanitizeNickname(msg.playlistTitle, 'Bingo Musical');
-      const gridSize = sanitizeGridSize(msg.gridSize);
-      const winMode = sanitizeWinMode(msg.winMode);
-      const ambientMode = Boolean(msg.ambientMode);
-      const blindMode = ambientMode ? false : Boolean(msg.blindMode);
-      const playerAudio = ambientMode ? false : Boolean(msg.playerAudio);
-      const hostPlays = ambientMode ? true : msg.hostPlays !== false;
-      const customCardMode = Boolean(msg.customCardMode);
-      const clipDurationSec = sanitizeClipDuration(msg.clipDurationSec);
-      const autoRevealLastSec = msg.autoRevealLastSec !== false;
-
-      const rawTracks = Array.isArray(msg.tracks) ? msg.tracks : [];
-      const validTracks = rawTracks
-        .map((item) => sanitizeClientTrack(item))
-        .filter((t): t is BingoTrack => t !== null);
-
-      const hostCustomCellsRaw = Array.isArray(msg.hostCustomCells)
-        ? msg.hostCustomCells
-        : null;
-      const hostCustomCard = hostCustomCellsRaw
-        ? buildCustomCard(hostCustomCellsRaw, gridSize)
-        : null;
-
-      const customCardTracks = hostCustomCard
-        ? hostCustomCard
-            .map((c) => c.track)
-            .filter((t): t is BingoTrack => t !== null)
-        : [];
-
-      const uniquePool = deduplicateTracks([...customCardTracks, ...validTracks]).slice(
-        0,
-        MAX_ROOM_POOL_TRACKS
-      );
-      const minNeeded = hostCustomCard
-        ? gridSize === 5
-          ? 24
-          : gridSize * gridSize
-        : getRequiredTrackCount(gridSize);
-
-      if (uniquePool.length < minNeeded) {
+      if (this.room && Date.now() - this.room.updatedAt < ROOM_TTL_MS && this.socketsByPlayer.size > 0) {
         this.sendJson(ws, {
           type: 'error',
-          message: `Il faut au moins ${minNeeded} extraits jouables pour une grille ${gridSize}×${gridSize} (seulement ${uniquePool.length} trouvés).`,
+          message: 'Code de salon temporairement occupé. Réessayez pour obtenir un nouveau code.',
         });
         return;
       }
+      const code = /^[A-Z0-9]{4}$/.test(allocatedCode) ? allocatedCode : 'BING';
+      const parsed = parseRoomCreatePayload(msg);
+      if (!parsed.ok) {
+        this.sendJson(ws, {type: 'error', message: parsed.error});
+        return;
+      }
+      const {hostName, hostEmoji, playlistTitle, settings, hostCustomCard, uniquePool} = parsed;
 
       const hostId = crypto.randomUUID();
       const hostPlayerToken = randomHex(16);
@@ -658,13 +643,15 @@ export class BingoRoomDO {
         isHost: true,
         connected: true,
         avatarColor: AVATAR_COLORS[0],
-        card: hostCustomCard ?? generateBingoCard(uniquePool, gridSize),
-        markedIndices: createInitialMarked(gridSize),
+        card: hostCustomCard ?? generateBingoCard(uniquePool, settings.gridSize),
+        markedIndices: createInitialMarked(settings.gridSize),
         winningLineIndices: [],
         hasWon: false,
         claimedLineCount: 0,
         claimedFullHouse: false,
         customCardSaved: Boolean(hostCustomCard),
+        speedBonusCount: 0,
+        teamId: settings.teamMode ? 'emerald' : undefined,
       };
 
       this.room = {
@@ -672,37 +659,33 @@ export class BingoRoomDO {
         hostId,
         hostToken,
         playlistTitle,
-        settings: {
-          gridSize,
-          winMode,
-          blindMode,
-          playerAudio,
-          hostPlays,
-          customCardMode,
-          ambientMode,
-          clipDurationSec,
-          autoRevealLastSec,
-        },
+        settings,
         status: 'lobby',
         pool: uniquePool,
-        drawOrder: shuffleArray(uniquePool),
+        drawOrder: shuffleArray(uniquePool.map((t) => t.id)),
         drawnTrackIds: [],
-        currentTrackRevealed: !blindMode,
+        currentTrackRevealed: !settings.blindMode,
+        currentTrackFastestPlayerId: null,
         audioPlaying: false,
         audioTimestamp: Date.now(),
+        audioPositionSec: 0,
+        hostDisconnectedAt: null,
+        currentStage: settings.winMode === 'stages' ? 'line' : undefined,
+        stageWinners: {},
         players: [hostPlayer],
         winners: [],
         lastEvent: null,
         updatedAt: Date.now(),
       };
 
+      this.poolDirty = true;
       this.bindSocketToPlayer(ws, hostId, code);
-      this.persist();
+      this.persist(true);
 
       this.sendJson(ws, {
         type: 'room:joined',
         room: this.buildPublicRoomState(this.room),
-        self: this.buildSelfState(hostPlayer),
+        self: buildSelfState(this.room, hostPlayer),
         playerToken: hostPlayerToken,
         hostToken,
       });
@@ -740,13 +723,14 @@ export class BingoRoomDO {
               this.sendJson(ws, {type: 'error', message: 'Reconnexion hôte refusée.'});
               return;
             }
+            this.room.hostDisconnectedAt = null;
           }
           existing.connected = true;
           this.bindSocketToPlayer(ws, existing.id, code);
           this.sendJson(ws, {
             type: 'room:joined',
             room: this.buildPublicRoomState(this.room),
-            self: this.buildSelfState(existing),
+            self: buildSelfState(this.room, existing),
             playerToken: existing.token,
             ...(existing.isHost ? {hostToken: this.room.hostToken} : {}),
           });
@@ -770,6 +754,23 @@ export class BingoRoomDO {
       const playerEmoji = sanitizeAvatarEmoji(msg.avatarEmoji, '🎤');
       const playerId = crypto.randomUUID();
       const playerToken = randomHex(16);
+      const lateJoinSetup =
+        this.room.status === 'playing'
+          ? generateLateJoinCard(
+              this.room.pool,
+              this.room.settings.gridSize,
+              this.room.drawnTrackIds,
+              this.room.settings.winMode,
+              this.room.settings.ambientMode,
+              this.room.currentStage
+            )
+          : {
+              card: generateBingoCard(this.room.pool, this.room.settings.gridSize),
+              markedIndices: createInitialMarked(this.room.settings.gridSize),
+            };
+      const assignedTeamId = this.room.settings.teamMode
+        ? pickBalancedTeamId(this.room.players.map((p) => p.teamId))
+        : undefined;
 
       const player: PersistedPlayer = {
         id: playerId,
@@ -779,13 +780,15 @@ export class BingoRoomDO {
         isHost: false,
         connected: true,
         avatarColor: AVATAR_COLORS[this.room.players.length % AVATAR_COLORS.length],
-        card: generateBingoCard(this.room.pool, this.room.settings.gridSize),
-        markedIndices: createInitialMarked(this.room.settings.gridSize),
+        card: lateJoinSetup.card,
+        markedIndices: lateJoinSetup.markedIndices,
         winningLineIndices: [],
         hasWon: false,
         claimedLineCount: 0,
         claimedFullHouse: false,
         customCardSaved: false,
+        speedBonusCount: 0,
+        teamId: assignedTeamId,
       };
 
       this.room.players.push(player);
@@ -793,14 +796,17 @@ export class BingoRoomDO {
       this.room.lastEvent = {
         id: crypto.randomUUID(),
         type: 'info',
-        message: `${playerName} a rejoint la partie !`,
+        message:
+          this.room.status === 'playing'
+            ? `${playerName} rejoint la partie en cours !`
+            : `${playerName} a rejoint la partie !`,
         timestamp: Date.now(),
       };
 
       this.sendJson(ws, {
         type: 'room:joined',
         room: this.buildPublicRoomState(this.room),
-        self: this.buildSelfState(player),
+        self: buildSelfState(this.room, player),
         playerToken,
       });
       this.broadcastRoom();
@@ -826,7 +832,33 @@ export class BingoRoomDO {
       typeof msg.hostToken === 'string' &&
       (await safeTokenEqual(msg.hostToken, this.room.hostToken));
 
+    if (action === 'room:resync') {
+      this.sendJson(ws, {
+        type: 'room:state',
+        room: this.buildPublicRoomState(this.room),
+        self: buildSelfState(this.room, player),
+      });
+      return;
+    }
+
+    if (action === 'room:set_team') {
+      if (!this.room.settings.teamMode) return;
+      const nextTeam = sanitizeTeamId(msg.teamId);
+      if (!nextTeam) return;
+      if (this.room.status !== 'lobby') {
+        this.sendJson(ws, {
+          type: 'error',
+          message: 'Le changement de table se fait dans le salon avant le départ.',
+        });
+        return;
+      }
+      player.teamId = nextTeam;
+      this.broadcastRoom();
+      return;
+    }
+
     if (action === 'game:reaction') {
+      if (this.isReactionRateLimited(ws)) return;
       const emoji = sanitizeReactionEmoji(msg.emoji);
       if (!emoji) return;
       this.broadcastReaction({
@@ -874,7 +906,7 @@ export class BingoRoomDO {
         message: `${player.name} a validé sa grille personnalisée (${this.room.pool.length} titres dans le tirage).`,
         timestamp: Date.now(),
       };
-      this.broadcastRoom();
+      this.broadcastRoom({full: true});
       return;
     }
 
@@ -883,22 +915,8 @@ export class BingoRoomDO {
         this.sendJson(ws, {type: 'error', message: "Seul l'hôte peut lancer la partie."});
         return;
       }
-      this.room.status = 'playing';
-      this.room.drawOrder = shuffleArray(this.room.pool);
-      if (
-        !this.room.settings.ambientMode &&
-        this.room.drawnTrackIds.length === 0 &&
-        this.room.drawOrder.length > 0
-      ) {
-        this.room.drawnTrackIds.push(this.room.drawOrder[0].id);
-        this.room.currentTrackRevealed = !this.room.settings.blindMode;
-        this.room.audioPlaying = true;
-        this.room.audioTimestamp = Date.now();
-      } else if (this.room.settings.ambientMode) {
-        this.room.audioPlaying = false;
-      }
-      this.room.lastEvent = null;
-      this.broadcastRoom();
+      applyStartGame(this.room);
+      this.broadcastRoom({full: true});
       return;
     }
 
@@ -907,34 +925,8 @@ export class BingoRoomDO {
         this.sendJson(ws, {type: 'error', message: "Seul l'hôte peut tirer un morceau."});
         return;
       }
-      if (this.room.status === 'lobby') {
-        this.room.status = 'playing';
-      }
-      const nextIndex = this.room.drawnTrackIds.length;
-      if (nextIndex >= this.room.drawOrder.length) {
-        this.room.status = 'finished';
-        this.room.audioPlaying = false;
-        this.room.lastEvent = {
-          id: crypto.randomUUID(),
-          type: 'info',
-          message: 'Tous les morceaux de la playlist ont été joués !',
-          timestamp: Date.now(),
-        };
-        this.broadcastRoom();
-        return;
-      }
-      const nextTrack = this.room.drawOrder[nextIndex];
-      this.room.drawnTrackIds.push(nextTrack.id);
-      this.room.currentTrackRevealed = !this.room.settings.blindMode;
-      this.room.audioPlaying = true;
-      this.room.audioTimestamp = Date.now();
-      this.room.lastEvent = {
-        id: crypto.randomUUID(),
-        type: 'info',
-        message: `Morceau n°${this.room.drawnTrackIds.length} en cours de lecture !`,
-        timestamp: Date.now(),
-      };
-      this.broadcastRoom();
+      applyDrawNextTrack(this.room);
+      this.broadcastRoom({full: true});
       return;
     }
 
@@ -948,194 +940,31 @@ export class BingoRoomDO {
     if (action === 'game:audio_sync') {
       if (!isAuthorizedHost) return;
       this.room.audioPlaying = Boolean(msg.playing);
+      if (typeof msg.positionSec === 'number' && Number.isFinite(msg.positionSec)) {
+        this.room.audioPositionSec = Math.max(0, Math.min(35, msg.positionSec));
+      }
       this.room.audioTimestamp = Date.now();
       this.broadcastRoom();
       return;
     }
 
     if (action === 'game:mark') {
-      const cellIndex = Number(msg.cellIndex);
-      const totalCells = this.room.settings.gridSize * this.room.settings.gridSize;
-      if (!Number.isInteger(cellIndex) || cellIndex < 0 || cellIndex >= totalCells) return;
-      const cell = player.card[cellIndex];
-      if (!cell || cell.isFree) return;
-
-      const existingIdx = player.markedIndices.indexOf(cellIndex);
-      if (existingIdx >= 0) {
-        player.markedIndices.splice(existingIdx, 1);
-      } else {
-        player.markedIndices.push(cellIndex);
+      const outcome = applyCellMark(
+        this.room,
+        player,
+        Number(msg.cellIndex),
+        this.room.players.length
+      );
+      if (outcome.changed) {
+        this.broadcastRoom({debouncePersist: !outcome.awardedSpeedBonus});
       }
-      this.broadcastRoom();
       return;
     }
 
     if (action === 'game:claim_bingo') {
-      if (this.room.status !== 'playing') {
-        this.sendJson(ws, {
-          type: 'claim:result',
-          feedback: {
-            id: crypto.randomUUID(),
-            valid: false,
-            message: 'Partie non active',
-            detail: 'Attendez que la manche démarre pour valider votre Bingo.',
-            timestamp: Date.now(),
-          },
-        });
-        return;
-      }
-
-      const result = evaluateBingoCard(
-        player.card,
-        player.markedIndices,
-        this.room.drawnTrackIds,
-        this.room.settings.gridSize,
-        this.room.settings.winMode,
-        this.room.settings.ambientMode
-      );
-
-      const isSubsequentClaim = player.hasWon;
-      const hasNewFullHouse = result.isFullHouse && !player.claimedFullHouse;
-      const hasNewLines = result.validLineCount > player.claimedLineCount;
-
-      if (isSubsequentClaim && player.claimedFullHouse) {
-        this.sendJson(ws, {
-          type: 'claim:result',
-          feedback: {
-            id: crypto.randomUUID(),
-            valid: true,
-            message: 'Carton plein déjà validé !',
-            detail:
-              'Toutes vos lignes et votre carton plein sont déjà validés sur cette manche.',
-            rank: player.winRank,
-            timestamp: Date.now(),
-          },
-        });
-        return;
-      }
-
-      const isValidClaim = isSubsequentClaim
-        ? hasNewFullHouse || hasNewLines
-        : result.valid;
-
-      if (isValidClaim) {
-        player.winningLineIndices = result.winningLineIndices;
-        player.claimedLineCount = Math.max(player.claimedLineCount, result.validLineCount);
-        if (result.isFullHouse) {
-          player.claimedFullHouse = true;
-        }
-
-        let rank = player.winRank;
-        if (!player.hasWon) {
-          player.hasWon = true;
-          rank = this.room.winners.length + 1;
-          player.winRank = rank;
-          this.room.winners.push({
-            playerId: player.id,
-            playerName: player.name,
-            rank,
-            wonAt: Date.now(),
-            winningLineIndices: result.winningLineIndices,
-          });
-        } else {
-          const existingWinner = this.room.winners.find((w) => w.playerId === player.id);
-          if (existingWinner) {
-            existingWinner.winningLineIndices = result.winningLineIndices;
-          }
-        }
-
-        this.room.audioPlaying = false;
-
-        const lineLabel = `${result.validLineCount} ligne${result.validLineCount > 1 ? 's' : ''}`;
-        const headline = result.isFullHouse
-          ? 'CARTON PLEIN !'
-          : isSubsequentClaim
-            ? result.validLineCount === 2
-              ? 'DOUBLE BINGO !'
-              : result.validLineCount === 3
-                ? 'TRIPLE BINGO !'
-                : `NOUVEAU BINGO (${lineLabel}) !`
-            : rank === 1
-              ? 'BINGO ! Vous gagnez !'
-              : `BINGO ! ${rank}e place !`;
-
-        this.room.lastEvent = {
-          id: crypto.randomUUID(),
-          type: 'bingo',
-          message: result.isFullHouse
-            ? `CARTON PLEIN ! ${player.name} a complété toute sa grille !`
-            : isSubsequentClaim
-              ? `NOUVEAU BINGO pour ${player.name} (${lineLabel}) !`
-              : rank === 1
-                ? `BINGO VALIDÉ ! ${player.name} remporte la partie !`
-                : `BINGO ! ${player.name} décroche la ${rank}e place !`,
-          timestamp: Date.now(),
-        };
-
-        const winningTracks = result.winningLineIndices
-          .map((idx) => player.card[idx]?.track)
-          .filter((t): t is BingoTrack => t !== null)
-          .map((t) => ({title: t.titleShort, artist: t.artist}));
-
-        this.sendJson(ws, {
-          type: 'claim:result',
-          feedback: {
-            id: crypto.randomUUID(),
-            valid: true,
-            message: headline,
-            detail: result.isFullHouse
-              ? 'Incroyable ! Toute votre grille est entièrement validée.'
-              : isSubsequentClaim
-                ? `Nouvelle combinaison validée ! Vous totalisez maintenant ${lineLabel}.`
-                : this.room.settings.ambientMode
-                  ? 'Votre combinaison est validée en mode Boîte de nuit / Live !'
-                  : 'Toutes les cases de votre objectif ont bien été jouées par le DJ.',
-            rank,
-            winningTracks,
-            timestamp: Date.now(),
-          },
-        });
-        this.broadcastRoom();
-      } else {
-        const neededLabel =
-          this.room.settings.winMode === 'line'
-            ? '1 ligne complète (horizontale, verticale ou diagonale)'
-            : this.room.settings.winMode === 'two_lines'
-              ? '2 lignes complètes'
-              : 'toutes les cases de votre carton';
-
-        const detail =
-          result.falseMarksCount > 0
-            ? `Attention : ${result.falseMarksCount} case${result.falseMarksCount > 1 ? 's cochées n’ont' : ' cochée n’a'} pas encore été tirée${result.falseMarksCount > 1 ? 's' : ''} par le DJ ! Vérifiez l’historique des titres.`
-            : isSubsequentClaim
-              ? `Vous avez déjà validé ${player.claimedLineCount} ligne${player.claimedLineCount > 1 ? 's' : ''}. Complétez une nouvelle ligne, colonne ou diagonale pour recrier Bingo !`
-              : this.room.settings.ambientMode
-                ? `Objectif non atteint : il faut ${neededLabel} entièrement cochée.`
-                : `Objectif non atteint : il faut ${neededLabel} entièrement cochée avec des titres déjà passés.`;
-
-        this.room.lastEvent = {
-          id: crypto.randomUUID(),
-          type: 'false_bingo',
-          message:
-            result.falseMarksCount > 0
-              ? `${player.name} a crié BINGO trop vite (${result.falseMarksCount} case${result.falseMarksCount > 1 ? 's' : ''} non encore jouée${result.falseMarksCount > 1 ? 's' : ''}) !`
-              : isSubsequentClaim
-                ? `${player.name} tente une nouvelle ligne, mais elle n'est pas encore complète !`
-                : `${player.name} a crié BINGO, mais l’objectif n’est pas encore atteint !`,
-          timestamp: Date.now(),
-        };
-
-        this.sendJson(ws, {
-          type: 'claim:result',
-          feedback: {
-            id: crypto.randomUUID(),
-            valid: false,
-            message:
-              result.falseMarksCount > 0 ? 'Faux Bingo !' : 'Pas encore de nouvelle ligne !',
-            detail,
-            timestamp: Date.now(),
-          },
-        });
+      const outcome = processBingoClaim(this.room, player);
+      this.sendJson(ws, {type: 'claim:result', feedback: outcome.feedback});
+      if (outcome.shouldBroadcast) {
         this.broadcastRoom();
       }
       return;
@@ -1151,41 +980,79 @@ export class BingoRoomDO {
 
     if (action === 'game:reset') {
       if (!isAuthorizedHost) return;
-      this.room.drawOrder = shuffleArray(this.room.pool);
-      this.room.drawnTrackIds = [];
-      this.room.winners = [];
-      this.room.status = this.room.settings.customCardMode ? 'lobby' : 'playing';
-      this.room.currentTrackRevealed = !this.room.settings.blindMode;
-      this.room.audioPlaying =
-        !this.room.settings.customCardMode && !this.room.settings.ambientMode;
-      this.room.audioTimestamp = Date.now();
+      applyResetRound(this.room, this.room.players);
+      this.broadcastRoom({full: true});
+      return;
+    }
 
-      for (const p of this.room.players) {
-        if (!this.room.settings.customCardMode) {
-          p.card = generateBingoCard(this.room.pool, this.room.settings.gridSize);
+    if (action === 'room:transfer_host') {
+      if (!isAuthorizedHost) {
+        this.sendJson(ws, {type: 'error', message: "Seul l'hôte peut transférer les commandes."});
+        return;
+      }
+      const targetId = typeof msg.targetPlayerId === 'string' ? msg.targetPlayerId : '';
+      const target = this.room.players.find((p) => p.id === targetId);
+      if (!target || target.id === player.id || !this.socketsByPlayer.has(target.id)) {
+        this.sendJson(ws, {
+          type: 'error',
+          message: 'Choisissez un joueur connecté pour lui passer les platines DJ.',
+        });
+        return;
+      }
+      this.promoteNewHost(
+        target,
+        `${player.name} passe les platines DJ à ${target.name} !`
+      );
+      return;
+    }
+
+    if (action === 'room:claim_host') {
+      if (player.isHost) return;
+      const hostOffline = !this.socketsByPlayer.has(this.room.hostId);
+      const elapsedOffline = this.room.hostDisconnectedAt
+        ? Date.now() - this.room.hostDisconnectedAt
+        : 0;
+      if (!hostOffline || elapsedOffline < HOST_DISCONNECT_TRANSFER_MS) {
+        this.sendJson(ws, {
+          type: 'error',
+          message: "L'hôte DJ est encore actif ou vient tout juste de se déconnecter.",
+        });
+        return;
+      }
+      this.promoteNewHost(player, `${player.name} reprend les platines DJ !`);
+      return;
+    }
+
+    if (action === 'room:kick_player') {
+      if (!isAuthorizedHost) {
+        this.sendJson(ws, {type: 'error', message: "Seul l'hôte peut retirer un joueur."});
+        return;
+      }
+      const targetId = typeof msg.targetPlayerId === 'string' ? msg.targetPlayerId : '';
+      if (!targetId || targetId === player.id) return;
+      const target = this.room.players.find((p) => p.id === targetId);
+      if (!target) return;
+
+      const targetWs = this.socketsByPlayer.get(targetId);
+      if (targetWs) {
+        this.playerBySocket.delete(targetWs);
+        this.socketsByPlayer.delete(targetId);
+        this.writeAttachment(targetWs, {playerId: undefined});
+        this.sendJson(targetWs, {
+          type: 'room:kicked',
+          reason: "Vous avez été retiré du salon par l'hôte.",
+        });
+        try {
+          targetWs.close(4001, 'Kicked by host');
+        } catch {
+          // Ignore already closing socket
         }
-        p.markedIndices = createInitialMarked(this.room.settings.gridSize);
-        p.winningLineIndices = [];
-        p.hasWon = false;
-        p.winRank = undefined;
-        p.claimedLineCount = 0;
-        p.claimedFullHouse = false;
       }
-
-      if (
-        !this.room.settings.customCardMode &&
-        !this.room.settings.ambientMode &&
-        this.room.drawOrder.length > 0
-      ) {
-        this.room.drawnTrackIds.push(this.room.drawOrder[0].id);
-      }
-
+      this.room.players = this.room.players.filter((p) => p.id !== targetId);
       this.room.lastEvent = {
         id: crypto.randomUUID(),
         type: 'info',
-        message: this.room.settings.customCardMode
-          ? 'Nouvelle manche préparée ! Vous pouvez ajuster vos grilles avant le départ.'
-          : 'Nouvelle manche ! Toutes les grilles ont été remélangées.',
+        message: `${target.name} a été retiré du salon.`,
         timestamp: Date.now(),
       };
       this.broadcastRoom();
@@ -1193,12 +1060,26 @@ export class BingoRoomDO {
     }
 
     if (action === 'room:leave') {
+      const wasHost = player.isHost;
       this.playerBySocket.delete(ws);
       this.socketsByPlayer.delete(player.id);
       this.writeAttachment(ws, {playerId: undefined});
       player.connected = false;
-      if (!player.isHost && this.room.status === 'lobby') {
+      if (!wasHost && this.room.status === 'lobby') {
         this.room.players = this.room.players.filter((p) => p.id !== player.id);
+      } else if (wasHost) {
+        const nextHost = this.findNextConnectedHostCandidate(player.id);
+        if (nextHost) {
+          if (this.room.status === 'lobby') {
+            this.room.players = this.room.players.filter((p) => p.id !== player.id);
+          }
+          this.promoteNewHost(
+            nextHost,
+            `${player.name} a quitté — ${nextHost.name} devient le nouvel hôte DJ !`
+          );
+          return;
+        }
+        this.room.hostDisconnectedAt = Date.now();
       }
       this.broadcastRoom();
     }

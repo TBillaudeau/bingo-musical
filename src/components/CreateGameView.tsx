@@ -1,9 +1,10 @@
-import React, {useEffect, useMemo, useState} from 'react';
+import React, {Suspense, lazy, useEffect, useMemo, useState} from 'react';
 import {
   Check,
   Disc3,
   Grid2x2,
   Headphones,
+  Layers,
   ListMusic,
   Loader2,
   Music2,
@@ -12,8 +13,11 @@ import {
   Search,
   Shuffle,
   User,
+  X,
 } from 'lucide-react';
+import {useI18n} from '../context/I18nContext.tsx';
 import type {
+  AutoDjPauseSec,
   BingoTrack,
   ClipDurationSec,
   CuratedPreset,
@@ -31,8 +35,11 @@ import {
   saveAvatarEmoji,
   saveNickname,
 } from '../utils/storage.ts';
-import {CustomGridEditor} from './CustomGridEditor.tsx';
 import {PlayableCover} from './PlayableCover.tsx';
+
+const CustomGridEditor = lazy(() =>
+  import('./CustomGridEditor.tsx').then((m) => ({default: m.CustomGridEditor}))
+);
 
 interface CreateGameViewProps {
   presets: CuratedPreset[];
@@ -57,10 +64,53 @@ interface CreateGameViewProps {
     ambientMode: boolean;
     clipDurationSec?: ClipDurationSec;
     autoRevealLastSec?: boolean;
+    autoDj?: boolean;
+    autoDjPauseSec?: AutoDjPauseSec;
+    teamMode?: boolean;
     hostCustomCells?: (BingoTrack | null)[];
   }) => void;
   onOpenPlaylistStudio: () => void;
   onPrintCards?: (title: string, tracks: BingoTrack[], gridSize: GridSize) => void;
+}
+
+interface MixSourceEntry {
+  key: string;
+  title: string;
+  tracks: BingoTrack[];
+}
+
+function mergeUniqueTracks(lists: BingoTrack[][], max = 200): BingoTrack[] {
+  const seen = new Set<number>();
+  const merged: BingoTrack[] = [];
+  for (const list of lists) {
+    for (const t of list) {
+      if (seen.has(t.id)) continue;
+      seen.add(t.id);
+      merged.push(t);
+      if (merged.length >= max) return merged;
+    }
+  }
+  return merged;
+}
+
+const GRID_SIZE_OPTIONS: ReadonlyArray<readonly [GridSize, string, string, string]> = [
+  [3, '3×3', 'Rapide', 'Quick'],
+  [4, '4×4', 'Classique', 'Classic'],
+  [5, '5×5', 'Grand', 'Large'],
+];
+
+const WIN_MODE_OPTIONS: ReadonlyArray<readonly [WinMode, string, string]> = [
+  ['line', 'Classique rapide', 'Quick classic'],
+  ['two_lines', 'Double quine', 'Double line'],
+  ['full_house', 'Toute la grille', 'Entire card'],
+  ['stages', '3 étapes enchaînées', '3 chained stages'],
+];
+
+function formatMixTitle(sources: MixSourceEntry[]): string {
+  if (sources.length === 0) return '';
+  if (sources.length === 1) return sources[0].title;
+  if (sources.length <= 3) return sources.map((s) => s.title).join(' + ');
+  return `${sources[0].title} + ${sources[1].title} (+${sources.length - 2})`;
 }
 
 export const CreateGameView: React.FC<CreateGameViewProps> = ({
@@ -76,6 +126,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
   onOpenPlaylistStudio,
   onPrintCards,
 }) => {
+  const {tr, ts, getPresetCopy, getWinModeName} = useI18n();
   const [customCardMode, setCustomCardMode] = useState(initialCustomGridMode);
   const [ambientMode, setAmbientMode] = useState(initialAmbientMode);
   const [sourceTab, setSourceTab] = useState<'presets' | 'search' | 'custom'>(
@@ -90,6 +141,10 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
   const [selectedTitle, setSelectedTitle] = useState<string>('');
   const [selectedKey, setSelectedKey] = useState<string>('');
   const [tracks, setTracks] = useState<BingoTrack[]>([]);
+  const [mixMode, setMixMode] = useState(false);
+  const [mixSources, setMixSources] = useState<MixSourceEntry[]>([]);
+  const [removedTrackIds, setRemovedTrackIds] = useState<Set<number>>(() => new Set());
+  const [trackFilter, setTrackFilter] = useState('');
   const [loadingTracks, setLoadingTracks] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
@@ -101,6 +156,9 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
   const [blindMode, setBlindMode] = useState(false);
   const [autoRevealLastSec, setAutoRevealLastSec] = useState(true);
   const [clipDurationSec, setClipDurationSec] = useState<ClipDurationSec>(30);
+  const [autoDj, setAutoDj] = useState(true);
+  const [autoDjPauseSec, setAutoDjPauseSec] = useState<AutoDjPauseSec>(5);
+  const [teamMode, setTeamMode] = useState(false);
   const [playerAudio, setPlayerAudio] = useState(false);
   const [hostPlays, setHostPlays] = useState(true);
 
@@ -153,9 +211,80 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
     ? filledCustomCount === requiredCustomSlots && !connecting && playerName.trim().length > 0
     : tracks.length >= minNeeded && !loadingTracks && !connecting && playerName.trim().length > 0;
 
-  const loadPresetTracks = async (preset: CuratedPreset) => {
-    setSelectedKey(`preset:${preset.id}`);
-    setSelectedTitle(preset.title);
+  const selectedSourceKeys = useMemo(
+    () => new Set(mixSources.map((s) => s.key)),
+    [mixSources]
+  );
+
+  const visibleTracks = useMemo(() => {
+    const q = trackFilter.trim().toLowerCase();
+    if (!q) return tracks;
+    return tracks.filter(
+      (t) =>
+        t.titleShort.toLowerCase().includes(q) ||
+        t.artist.toLowerCase().includes(q)
+    );
+  }, [tracks, trackFilter]);
+
+  const commitSourceTracks = (
+    sourceKey: string,
+    sourceTitle: string,
+    incoming: BingoTrack[],
+    forceReplace = false
+  ) => {
+    if (!mixMode || forceReplace) {
+      const nextSources: MixSourceEntry[] = [{key: sourceKey, title: sourceTitle, tracks: incoming}];
+      setRemovedTrackIds(new Set());
+      setMixSources(nextSources);
+      setSelectedKey(sourceKey);
+      setSelectedTitle(sourceTitle);
+      setTracks(incoming);
+      return;
+    }
+
+    setMixSources((prev) => {
+      const exists = prev.some((s) => s.key === sourceKey);
+      const nextSources = exists
+        ? prev.map((s) => (s.key === sourceKey ? {key: sourceKey, title: sourceTitle, tracks: incoming} : s))
+        : [...prev, {key: sourceKey, title: sourceTitle, tracks: incoming}];
+      const merged = mergeUniqueTracks(nextSources.map((s) => s.tracks)).filter(
+        (t) => !removedTrackIds.has(t.id)
+      );
+      setTracks(merged);
+      setSelectedKey(sourceKey);
+      setSelectedTitle(formatMixTitle(nextSources));
+      return nextSources;
+    });
+  };
+
+  const handleRemoveMixSource = (sourceKey: string) => {
+    setMixSources((prev) => {
+      const nextSources = prev.filter((s) => s.key !== sourceKey);
+      const merged = mergeUniqueTracks(nextSources.map((s) => s.tracks)).filter(
+        (t) => !removedTrackIds.has(t.id)
+      );
+      setTracks(merged);
+      setSelectedKey(nextSources[nextSources.length - 1]?.key ?? '');
+      setSelectedTitle(formatMixTitle(nextSources));
+      return nextSources;
+    });
+  };
+
+  const handleRemoveTrack = (trackId: number) => {
+    setRemovedTrackIds((prev) => {
+      const next = new Set(prev);
+      next.add(trackId);
+      return next;
+    });
+    setTracks((prev) => prev.filter((t) => t.id !== trackId));
+  };
+
+  const loadPresetTracks = async (preset: CuratedPreset, forceReplace = false) => {
+    const key = `preset:${preset.id}`;
+    if (mixMode && !forceReplace && selectedSourceKeys.has(key) && mixSources.length > 1) {
+      handleRemoveMixSource(key);
+      return;
+    }
     setLoadingTracks(true);
     setFetchError(null);
     try {
@@ -163,18 +292,24 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
         `/api/deezer/preset/${encodeURIComponent(preset.id)}`
       );
       if (!ok || !data) throw new Error(error || 'Erreur Deezer');
-      setTracks(Array.isArray(data.tracks) ? data.tracks : []);
+      const presetCopy = getPresetCopy(preset.id, preset.title, preset.subtitle, preset.category);
+      commitSourceTracks(key, presetCopy.title, Array.isArray(data.tracks) ? data.tracks : [], forceReplace);
     } catch (err) {
-      setFetchError(err instanceof Error ? err.message : 'Erreur de chargement Deezer.');
-      setTracks([]);
+      setFetchError(
+        err instanceof Error ? ts(err.message) : tr('Erreur de chargement Deezer.', 'Failed to load Deezer tracks.')
+      );
+      if (!mixMode || forceReplace) setTracks([]);
     } finally {
       setLoadingTracks(false);
     }
   };
 
   const loadDeezerPlaylist = async (pl: DeezerPlaylistSummary) => {
-    setSelectedKey(`pl:${pl.id}`);
-    setSelectedTitle(pl.title);
+    const key = `pl:${pl.id}`;
+    if (mixMode && selectedSourceKeys.has(key) && mixSources.length > 1) {
+      handleRemoveMixSource(key);
+      return;
+    }
     setLoadingTracks(true);
     setFetchError(null);
     try {
@@ -182,18 +317,23 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
         `/api/deezer/playlist/${pl.id}`
       );
       if (!ok || !data) throw new Error(error || 'Erreur Deezer');
-      setTracks(Array.isArray(data.tracks) ? data.tracks : []);
+      commitSourceTracks(key, pl.title, Array.isArray(data.tracks) ? data.tracks : []);
     } catch (err) {
-      setFetchError(err instanceof Error ? err.message : 'Playlist indisponible.');
-      setTracks([]);
+      setFetchError(
+        err instanceof Error ? ts(err.message) : tr('Playlist indisponible.', 'Playlist unavailable.')
+      );
+      if (!mixMode) setTracks([]);
     } finally {
       setLoadingTracks(false);
     }
   };
 
   const loadDeezerArtist = async (artist: DeezerArtistSummary) => {
-    setSelectedKey(`artist:${artist.id}`);
-    setSelectedTitle(`Top ${artist.name}`);
+    const key = `artist:${artist.id}`;
+    if (mixMode && selectedSourceKeys.has(key) && mixSources.length > 1) {
+      handleRemoveMixSource(key);
+      return;
+    }
     setLoadingTracks(true);
     setFetchError(null);
     try {
@@ -201,18 +341,23 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
         `/api/deezer/artist/${artist.id}/top`
       );
       if (!ok || !data) throw new Error(error || 'Erreur Deezer');
-      setTracks(Array.isArray(data.tracks) ? data.tracks : []);
+      commitSourceTracks(key, `Top ${artist.name}`, Array.isArray(data.tracks) ? data.tracks : []);
     } catch (err) {
-      setFetchError(err instanceof Error ? err.message : 'Titres indisponibles.');
-      setTracks([]);
+      setFetchError(
+        err instanceof Error ? ts(err.message) : tr('Titres indisponibles.', 'Tracks unavailable.')
+      );
+      if (!mixMode) setTracks([]);
     } finally {
       setLoadingTracks(false);
     }
   };
 
-  const loadCustomPlaylist = async (pl: CustomPlaylist) => {
-    setSelectedKey(`custom:${pl.id}`);
-    setSelectedTitle(pl.title);
+  const loadCustomPlaylist = async (pl: CustomPlaylist, forceReplace = false) => {
+    const key = `custom:${pl.id}`;
+    if (mixMode && !forceReplace && selectedSourceKeys.has(key) && mixSources.length > 1) {
+      handleRemoveMixSource(key);
+      return;
+    }
     setLoadingTracks(true);
     setFetchError(null);
     try {
@@ -226,12 +371,12 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
         }
       );
       if (ok && data && Array.isArray(data.tracks) && data.tracks.length > 0) {
-        setTracks(data.tracks);
+        commitSourceTracks(key, pl.title, data.tracks, forceReplace);
       } else {
-        setTracks(pl.tracks);
+        commitSourceTracks(key, pl.title, pl.tracks, forceReplace);
       }
     } catch {
-      setTracks(pl.tracks);
+      commitSourceTracks(key, pl.title, pl.tracks, forceReplace);
     } finally {
       setLoadingTracks(false);
     }
@@ -242,19 +387,19 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
       const found = customPlaylists.find((p) => p.id === initialCustomPlaylistId);
       if (found) {
         setSourceTab('custom');
-        loadCustomPlaylist(found);
+        loadCustomPlaylist(found, true);
         return;
       }
     }
     if (initialPresetId && presets.length > 0) {
       const found = presets.find((p) => p.id === initialPresetId);
       if (found) {
-        loadPresetTracks(found);
+        loadPresetTracks(found, true);
         return;
       }
     }
     if (!selectedKey && presets.length > 0) {
-      loadPresetTracks(presets[0]);
+      loadPresetTracks(presets[0], true);
     }
   }, [initialPresetId, initialCustomPlaylistId, presets.length]);
 
@@ -288,7 +433,9 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
         }
       } catch (err) {
         if (err instanceof Error && err.name === 'AbortError') return;
-        setFetchError(err instanceof Error ? err.message : 'Erreur de recherche.');
+        setFetchError(
+          err instanceof Error ? ts(err.message) : tr('Erreur de recherche.', 'Search error.')
+        );
       } finally {
         if (!controller.signal.aborted) {
           setSearching(false);
@@ -311,7 +458,9 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
       playerName: playerName.trim(),
       avatarEmoji,
       playlistTitle:
-        customCardMode && !selectedTitle ? 'Bingo Sur Mesure' : selectedTitle || 'Bingo Musical',
+        customCardMode && !selectedTitle
+          ? tr('Bingo Sur Mesure', 'Custom Bingo')
+          : selectedTitle || tr('Bingo Musical', 'Music Bingo'),
       tracks,
       gridSize,
       winMode,
@@ -322,6 +471,9 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
       ambientMode,
       clipDurationSec: ambientMode ? 30 : clipDurationSec,
       autoRevealLastSec: ambientMode ? false : autoRevealLastSec,
+      autoDj: ambientMode ? false : autoDj,
+      autoDjPauseSec: ambientMode ? 5 : autoDjPauseSec,
+      teamMode,
       ...(customCardMode ? {hostCustomCells: customCells} : {}),
     });
   };
@@ -331,10 +483,13 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
       <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
         <div className="min-w-0">
           <h1 className="font-display text-2xl sm:text-4xl font-bold tracking-tight text-[#1A1330] dark:text-[#FAF7FF] text-balance">
-            Créer un salon
+            {tr('Créer un salon', 'Create a room')}
           </h1>
           <p className="mt-1 text-sm text-[#574D73] dark:text-[#B8B0D4]">
-            Choisissez une playlist Deezer ou composez votre grille.
+            {tr(
+              'Choisissez une playlist Deezer ou composez votre grille.',
+              'Pick a Deezer playlist or build your own card.'
+            )}
           </p>
         </div>
 
@@ -342,27 +497,29 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
         <div className="grid grid-cols-2 md:inline-flex w-full md:w-auto items-center gap-1 p-1 rounded-xl sm:rounded-2xl bg-[#FFFDFA] dark:bg-[#17132E] border border-[#6366F1]/20 dark:border-[#A78BFA]/20 shrink-0">
           <button
             type="button"
+            aria-pressed={!customCardMode}
             onClick={() => setCustomCardMode(false)}
-            className={`min-h-[36px] sm:min-h-[40px] min-w-0 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] min-[390px]:text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+            className={`min-h-[40px] min-w-0 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] min-[390px]:text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
               !customCardMode
-                ? 'bg-[#059669] text-white'
+                ? 'bg-[#047857] text-white'
                 : 'text-[#5B606E] dark:text-[#9CA3AF] hover:text-[#111318] dark:hover:text-[#F5F4F0]'
             }`}
           >
-            <Shuffle className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-            <span className="truncate">Grille aléatoire</span>
+            <Shuffle className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
+            <span className="truncate">{tr('Grille aléatoire', 'Random cards')}</span>
           </button>
           <button
             type="button"
+            aria-pressed={customCardMode}
             onClick={() => setCustomCardMode(true)}
-            className={`min-h-[36px] sm:min-h-[40px] min-w-0 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] min-[390px]:text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
+            className={`min-h-[40px] min-w-0 inline-flex items-center justify-center gap-1.5 sm:gap-2 px-2 sm:px-4 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] min-[390px]:text-xs sm:text-sm font-semibold transition-colors cursor-pointer ${
               customCardMode
                 ? 'bg-[#6366F1] text-white'
                 : 'text-[#5B606E] dark:text-[#9CA3AF] hover:text-[#111318] dark:hover:text-[#F5F4F0]'
             }`}
           >
-            <Grid2x2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-            <span className="truncate">Grille sur mesure</span>
+            <Grid2x2 className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
+            <span className="truncate">{tr('Grille sur mesure', 'Custom card')}</span>
           </button>
         </div>
       </div>
@@ -374,7 +531,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
             <div className="grid grid-cols-1 md:grid-cols-12 gap-4 items-end pb-5 border-b border-black/10 dark:border-white/10">
               <div className="md:col-span-4 space-y-1.5">
                 <label htmlFor="custom-host-name" className="block text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">
-                  Pseudo
+                  {tr('Pseudo', 'Nickname')}
                 </label>
                 <input
                   id="custom-host-name"
@@ -383,52 +540,52 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                   maxLength={24}
                   value={playerName}
                   onChange={(e) => setPlayerName(e.target.value)}
-                  placeholder="Votre pseudo"
-                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F4F5F7] dark:bg-[#101218] border border-black/10 dark:border-white/10 text-sm text-[#111318] dark:text-[#F5F4F0] placeholder:text-[#6B7280] focus:outline-none focus:border-[#10B981]"
+                  placeholder={tr('Votre pseudo', 'Your nickname')}
+                  className="w-full min-h-[44px] px-3.5 rounded-xl bg-[#F4F5F7] dark:bg-[#101218] border border-black/10 dark:border-white/10 text-sm text-[#111318] dark:text-[#F5F4F0] placeholder:text-[#525866] dark:placeholder:text-[#9CA3AF] focus:border-[#10B981] focus-visible:ring-2 focus-visible:ring-[#10B981]"
                 />
               </div>
 
               <div className="md:col-span-4 space-y-1.5">
-                <span className="block text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">Taille de grille</span>
+                <span className="block text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">
+                  {tr('Taille de grille', 'Grid size')}
+                </span>
                 <div className="grid grid-cols-3 gap-1.5">
-                  {([3, 4, 5] as const).map((size) => (
+                  {GRID_SIZE_OPTIONS.map(([size, label]) => (
                     <button
                       key={size}
                       type="button"
+                      aria-pressed={gridSize === size}
                       onClick={() => setGridSize(size)}
-                      className={`min-h-[38px] sm:min-h-[42px] rounded-xl border font-mono text-xs font-bold transition-colors cursor-pointer ${
+                      className={`min-h-[40px] sm:min-h-[42px] rounded-xl border font-mono text-xs font-bold transition-colors cursor-pointer ${
                         gridSize === size
-                          ? 'bg-[#059669] text-white border-[#059669]'
+                          ? 'bg-[#047857] text-white border-[#047857]'
                           : 'bg-[#F4F5F7] dark:bg-[#101218] text-[#5B606E] dark:text-[#9CA3AF] border-black/10 dark:border-white/10 hover:text-[#111318] dark:hover:text-[#F5F4F0]'
                       }`}
                     >
-                      {size}×{size}
+                      {label}
                     </button>
                   ))}
                 </div>
               </div>
 
               <div className="md:col-span-4 space-y-1.5">
-                <span className="block text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">Condition de victoire</span>
-                <div className="grid grid-cols-3 gap-1.5">
-                  {(
-                    [
-                      ['line', '1 Ligne'],
-                      ['two_lines', '2 Lignes'],
-                      ['full_house', 'Plein'],
-                    ] as const
-                  ).map(([mode, label]) => (
+                <span className="block text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">
+                  {tr('Condition de victoire', 'Win condition')}
+                </span>
+                <div className="grid grid-cols-2 gap-1.5">
+                  {WIN_MODE_OPTIONS.map(([mode]) => (
                     <button
                       key={mode}
                       type="button"
+                      aria-pressed={winMode === mode}
                       onClick={() => setWinMode(mode)}
-                      className={`min-h-[38px] sm:min-h-[42px] px-2 rounded-xl border text-xs font-semibold transition-colors cursor-pointer ${
+                      className={`min-h-[40px] px-2 rounded-xl border text-[11px] font-semibold transition-colors truncate cursor-pointer ${
                         winMode === mode
-                          ? 'bg-[#059669] text-white border-[#059669]'
+                          ? 'bg-[#047857] text-white border-[#047857]'
                           : 'bg-[#F4F5F7] dark:bg-[#101218] text-[#5B606E] dark:text-[#9CA3AF] border-black/10 dark:border-white/10 hover:text-[#111318] dark:hover:text-[#F5F4F0]'
                       }`}
                     >
-                      {label}
+                      {getWinModeName(mode)}
                     </button>
                   ))}
                 </div>
@@ -438,119 +595,142 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
             {/* Playback Mode Picker: DJ intégré vs Boîte de nuit / Live */}
             <div className="space-y-2.5">
               <span className="block text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">
-                Mode d’écoute
+                {tr('Mode d’écoute', 'Playback mode')}
               </span>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
-                <button
-                  type="button"
-                  onClick={() => setAmbientMode(false)}
-                  className={`rounded-2xl p-3.5 border-2 text-left transition-colors flex items-start gap-3 cursor-pointer ${
-                    !ambientMode
-                      ? 'border-[#10B981] bg-emerald-50/60 dark:bg-emerald-950/30'
-                      : 'border-black/10 dark:border-white/10 bg-[#F4F5F7] dark:bg-[#101218] hover:border-black/20 dark:hover:border-white/20'
-                  }`}
-                >
-                  <Disc3
-                    className={`w-5 h-5 mt-0.5 shrink-0 ${
-                      !ambientMode ? 'text-[#059669] dark:text-emerald-400' : 'text-[#5B606E] dark:text-[#9CA3AF]'
-                    }`}
-                  />
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold text-[#111318] dark:text-[#F5F4F0]">
-                      DJ intégré
-                    </p>
-                    <p className="text-xs text-[#5B606E] dark:text-[#9CA3AF]">
-                      Extraits Deezer
-                    </p>
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setAmbientMode(true)}
-                  className={`rounded-2xl p-3.5 border-2 text-left transition-colors flex items-start gap-3 cursor-pointer ${
-                    ambientMode
-                      ? 'border-[#6366F1] bg-indigo-50/70 dark:bg-indigo-950/35'
-                      : 'border-black/10 dark:border-white/10 bg-[#F4F5F7] dark:bg-[#101218] hover:border-black/20 dark:hover:border-white/20'
-                  }`}
-                >
-                  <Headphones
-                    className={`w-5 h-5 mt-0.5 shrink-0 ${
-                      ambientMode ? 'text-[#6366F1] dark:text-indigo-400' : 'text-[#5B606E] dark:text-[#9CA3AF]'
-                    }`}
-                  />
-                  <div className="min-w-0">
-                    <p className="text-sm font-bold text-[#111318] dark:text-[#F5F4F0]">
-                      Boîte de nuit
-                    </p>
-                    <p className="text-xs text-[#5B606E] dark:text-[#9CA3AF]">
-                      Écoute live
-                    </p>
-                  </div>
-                </button>
+                {([
+                  [
+                    false,
+                    tr('DJ intégré', 'Built-in DJ'),
+                    tr('Extraits Deezer', 'Deezer previews'),
+                    Disc3,
+                    'border-[#10B981] bg-emerald-50/60 dark:bg-emerald-950/30',
+                    'text-[#047857] dark:text-emerald-400',
+                  ],
+                  [
+                    true,
+                    tr('Boîte de nuit', 'Live Club'),
+                    tr('Écoute live', 'Live room audio'),
+                    Headphones,
+                    'border-[#6366F1] bg-indigo-50/70 dark:bg-indigo-950/35',
+                    'text-[#6366F1] dark:text-indigo-400',
+                  ],
+                ] as const).map(([isAmb, title, subtitle, Icon, activeCls, iconCls]) => {
+                  const selected = ambientMode === isAmb;
+                  return (
+                    <button
+                      key={String(isAmb)}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => setAmbientMode(isAmb)}
+                      className={`rounded-2xl p-3.5 border-2 text-left transition-colors flex items-start gap-3 cursor-pointer ${
+                        selected
+                          ? activeCls
+                          : 'border-black/10 dark:border-white/10 bg-[#F4F5F7] dark:bg-[#101218] hover:border-black/20 dark:hover:border-white/20'
+                      }`}
+                    >
+                      <Icon
+                        className={`w-5 h-5 mt-0.5 shrink-0 ${
+                          selected ? iconCls : 'text-[#5B606E] dark:text-[#9CA3AF]'
+                        }`}
+                      />
+                      <div className="min-w-0">
+                        <p className="text-sm font-bold text-[#111318] dark:text-[#F5F4F0]">
+                          {title}
+                        </p>
+                        <p className="text-xs text-[#5B606E] dark:text-[#9CA3AF]">
+                          {subtitle}
+                        </p>
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
-            {!ambientMode && (
-              <div className="flex flex-wrap items-center gap-5 text-xs text-[#374151] dark:text-[#D1D5DB]">
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={blindMode}
-                    onChange={(e) => setBlindMode(e.target.checked)}
-                    className="h-4 w-4 accent-[#059669] rounded cursor-pointer"
-                  />
-                  <span>Mode Blind Test</span>
-                </label>
-                <label className="inline-flex items-center gap-2 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={playerAudio}
-                    onChange={(e) => setPlayerAudio(e.target.checked)}
-                    className="h-4 w-4 accent-[#059669] rounded cursor-pointer"
-                  />
-                  <span>Son chez les joueurs</span>
-                </label>
-              </div>
-            )}
+            <div className="flex flex-wrap items-center gap-5 text-xs text-[#374151] dark:text-[#D1D5DB]">
+              <label className="inline-flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={teamMode}
+                  onChange={(e) => setTeamMode(e.target.checked)}
+                  className="h-4 w-4 accent-[#6366F1] rounded cursor-pointer"
+                />
+                <span>{tr('Mode Équipes / Tables', 'Teams / Tables mode')}</span>
+              </label>
+              {!ambientMode && (
+                <>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={blindMode}
+                      onChange={(e) => setBlindMode(e.target.checked)}
+                      className="h-4 w-4 accent-[#059669] rounded cursor-pointer"
+                    />
+                    <span>{tr('Mode Blind Test', 'Blind Test mode')}</span>
+                  </label>
+                  <label className="inline-flex items-center gap-2 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={playerAudio}
+                      onChange={(e) => setPlayerAudio(e.target.checked)}
+                      className="h-4 w-4 accent-[#059669] rounded cursor-pointer"
+                    />
+                    <span>{tr('Son chez les joueurs', 'Audio on player devices')}</span>
+                  </label>
+                </>
+              )}
+            </div>
 
             {socketError && (
               <p className="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/30 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300">
-                {socketError}
+                {ts(socketError)}
               </p>
             )}
 
-            <CustomGridEditor
-              gridSize={gridSize}
-              cells={customCells}
-              poolTracks={tracks}
-              onChangeCells={setCustomCells}
-              submitLabel={
-                !playerName.trim()
-                  ? 'Entrez votre pseudo'
-                  : `Ouvrir le salon (${filledCustomCount}/${requiredCustomSlots})`
+            <Suspense
+              fallback={
+                <div className="h-72 rounded-2xl bg-[#EAE2F8] dark:bg-[#1E173B] animate-pulse" />
               }
-              submitting={connecting}
-              onSubmit={() => {
-                if (!canCreate) return;
-                saveNickname(playerName);
-                onCreateRoom({
-                  playerName: playerName.trim(),
-                  playlistTitle: selectedTitle
-                    ? `${selectedTitle} (Sur mesure)`
-                    : 'Bingo Sur Mesure',
-                  tracks,
-                  gridSize,
-                  winMode,
-                  blindMode: ambientMode ? false : blindMode,
-                  playerAudio: ambientMode ? false : playerAudio,
-                  hostPlays: true,
-                  customCardMode: true,
-                  ambientMode,
-                  hostCustomCells: customCells,
-                });
-              }}
-            />
+            >
+              <CustomGridEditor
+                gridSize={gridSize}
+                cells={customCells}
+                poolTracks={tracks}
+                onChangeCells={setCustomCells}
+                submitLabel={
+                  !playerName.trim()
+                    ? tr('Entrez votre pseudo', 'Enter your nickname')
+                    : tr(
+                        `Ouvrir le salon (${filledCustomCount}/${requiredCustomSlots})`,
+                        `Open room (${filledCustomCount}/${requiredCustomSlots})`
+                      )
+                }
+                submitting={connecting}
+                onSubmit={() => {
+                  if (!canCreate) return;
+                  saveNickname(playerName);
+                  onCreateRoom({
+                    playerName: playerName.trim(),
+                    playlistTitle: selectedTitle
+                      ? tr(`${selectedTitle} (Sur mesure)`, `${selectedTitle} (Custom)`)
+                      : tr('Bingo Sur Mesure', 'Custom Bingo'),
+                    tracks,
+                    gridSize,
+                    winMode,
+                    blindMode: ambientMode ? false : blindMode,
+                    playerAudio: ambientMode ? false : playerAudio,
+                    hostPlays: true,
+                    customCardMode: true,
+                    ambientMode,
+                    autoDj: ambientMode ? false : autoDj,
+                    autoDjPauseSec: ambientMode ? 5 : autoDjPauseSec,
+                    teamMode,
+                    hostCustomCells: customCells,
+                  });
+                }}
+              />
+            </Suspense>
           </div>
         </div>
       ) : (
@@ -558,47 +738,77 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
           {/* Left: Music Source Picker */}
           <div className="lg:col-span-7 space-y-5 min-w-0">
-            {/* Responsive 3-tab source bar (fits cleanly on 320px–390px screens) */}
-            <div className="grid grid-cols-3 sm:inline-flex w-full sm:w-auto items-center gap-1 p-1 rounded-xl sm:rounded-2xl bg-[#FFFDFA] dark:bg-[#17132E] border border-[#6366F1]/20 dark:border-[#A78BFA]/20">
+            {/* Responsive 3-tab source bar + Mix Playlists toggle */}
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <div className="grid grid-cols-3 sm:inline-flex w-full sm:w-auto items-center gap-1 p-1 rounded-xl sm:rounded-2xl bg-[#FFFDFA] dark:bg-[#17132E] border border-[#6366F1]/20 dark:border-[#A78BFA]/20">
+                <button
+                  type="button"
+                  aria-pressed={sourceTab === 'presets'}
+                  onClick={() => setSourceTab('presets')}
+                  className={`min-h-[40px] min-w-0 px-1.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] sm:text-sm font-semibold transition-colors text-center truncate cursor-pointer ${
+                    sourceTab === 'presets'
+                      ? 'bg-[#047857] text-white'
+                      : 'text-[#5B606E] dark:text-[#9CA3AF] hover:text-[#111318] dark:hover:text-[#F5F4F0]'
+                  }`}
+                >
+                  {tr('Sélections', 'Curated')}
+                  <span className="hidden sm:inline"> Deezer</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={sourceTab === 'search'}
+                  onClick={() => setSourceTab('search')}
+                  className={`min-h-[40px] min-w-0 px-1.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] sm:text-sm font-semibold transition-colors text-center truncate cursor-pointer ${
+                    sourceTab === 'search'
+                      ? 'bg-[#047857] text-white'
+                      : 'text-[#5B606E] dark:text-[#9CA3AF] hover:text-[#111318] dark:hover:text-[#F5F4F0]'
+                  }`}
+                >
+                  {tr('Recherche', 'Search')}
+                  <span className="hidden sm:inline"> Deezer</span>
+                </button>
+                <button
+                  type="button"
+                  aria-pressed={sourceTab === 'custom'}
+                  onClick={() => setSourceTab('custom')}
+                  className={`min-h-[40px] min-w-0 px-1.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] sm:text-sm font-semibold transition-colors text-center truncate cursor-pointer ${
+                    sourceTab === 'custom'
+                      ? 'bg-[#047857] text-white'
+                      : 'text-[#5B606E] dark:text-[#9CA3AF] hover:text-[#111318] dark:hover:text-[#F5F4F0]'
+                  }`}
+                >
+                  <span className="hidden sm:inline">{tr('Mes ', 'My ')}</span>Playlists ({customPlaylists.length})
+                </button>
+              </div>
+
               <button
                 type="button"
-                onClick={() => setSourceTab('presets')}
-                className={`min-h-[34px] sm:min-h-[38px] min-w-0 px-1.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] sm:text-sm font-semibold transition-colors text-center truncate cursor-pointer ${
-                  sourceTab === 'presets'
-                    ? 'bg-[#059669] text-white'
-                    : 'text-[#5B606E] dark:text-[#9CA3AF] hover:text-[#111318] dark:hover:text-[#F5F4F0]'
+                onClick={() => setMixMode((m) => !m)}
+                aria-pressed={mixMode}
+                title={tr(
+                  'Activez pour combiner plusieurs playlists ou artistes dans une seule partie',
+                  'Enable to combine multiple playlists or artists in a single game'
+                )}
+                className={`min-h-[40px] inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl border text-xs font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                  mixMode
+                    ? 'bg-[#6366F1] border-[#6366F1] text-white'
+                    : 'bg-[#FFFDFA] dark:bg-[#17132E] border-[#6366F1]/25 dark:border-[#A78BFA]/25 text-[#1A1330] dark:text-[#FAF7FF] hover:border-[#6366F1]'
                 }`}
               >
-                Sélections<span className="hidden sm:inline"> Deezer</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSourceTab('search')}
-                className={`min-h-[34px] sm:min-h-[38px] min-w-0 px-1.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] sm:text-sm font-semibold transition-colors text-center truncate cursor-pointer ${
-                  sourceTab === 'search'
-                    ? 'bg-[#059669] text-white'
-                    : 'text-[#5B606E] dark:text-[#9CA3AF] hover:text-[#111318] dark:hover:text-[#F5F4F0]'
-                }`}
-              >
-                Recherche<span className="hidden sm:inline"> Deezer</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setSourceTab('custom')}
-                className={`min-h-[34px] sm:min-h-[38px] min-w-0 px-1.5 sm:px-3.5 py-1.5 sm:py-2 rounded-lg sm:rounded-xl text-[11px] sm:text-sm font-semibold transition-colors text-center truncate cursor-pointer ${
-                  sourceTab === 'custom'
-                    ? 'bg-[#059669] text-white'
-                    : 'text-[#5B606E] dark:text-[#9CA3AF] hover:text-[#111318] dark:hover:text-[#F5F4F0]'
-                }`}
-              >
-                <span className="hidden sm:inline">Mes </span>Playlists ({customPlaylists.length})
+                <Layers className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>
+                  {mixMode
+                    ? tr(`Mix actif (${mixSources.length})`, `Mix on (${mixSources.length})`)
+                    : tr('Mixer +', 'Mix +')}
+                </span>
               </button>
             </div>
 
             {sourceTab === 'presets' && (
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                 {presets.map((preset) => {
-                  const isSelected = selectedKey === `preset:${preset.id}`;
+                  const isSelected = selectedSourceKeys.has(`preset:${preset.id}`);
+                  const copy = getPresetCopy(preset.id, preset.title, preset.subtitle, preset.category);
                   return (
                     <button
                       key={preset.id}
@@ -611,14 +821,14 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                       }`}
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <span className="text-xs font-medium text-[#5B606E] dark:text-[#9CA3AF]">{preset.category}</span>
+                        <span className="text-xs font-medium text-[#5B606E] dark:text-[#9CA3AF]">{copy.category}</span>
                         {isSelected && <Check className="w-4 h-4 text-[#10B981] shrink-0" />}
                       </div>
                       <h3 className="mt-1 font-display text-base font-bold text-[#111318] dark:text-[#F5F4F0]">
-                        {preset.title}
+                        {copy.title}
                       </h3>
                       <p className="mt-0.5 text-xs text-[#5B606E] dark:text-[#9CA3AF] line-clamp-1">
-                        {preset.subtitle}
+                        {copy.subtitle}
                       </p>
                     </button>
                   );
@@ -632,10 +842,11 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                   <div className="grid grid-cols-2 sm:flex items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#171920] border border-black/10 dark:border-white/10 shrink-0">
                     <button
                       type="button"
+                      aria-pressed={searchMode === 'playlist'}
                       onClick={() => setSearchMode('playlist')}
-                      className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                      className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
                         searchMode === 'playlist'
-                          ? 'bg-[#059669] text-white'
+                          ? 'bg-[#047857] text-white'
                           : 'text-[#5B606E] dark:text-[#9CA3AF]'
                       }`}
                     >
@@ -643,29 +854,35 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                     </button>
                     <button
                       type="button"
+                      aria-pressed={searchMode === 'artist'}
                       onClick={() => setSearchMode('artist')}
-                      className={`min-h-[38px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
+                      className={`min-h-[40px] px-3 rounded-lg text-xs font-semibold cursor-pointer ${
                         searchMode === 'artist'
-                          ? 'bg-[#059669] text-white'
+                          ? 'bg-[#047857] text-white'
                           : 'text-[#5B606E] dark:text-[#9CA3AF]'
                       }`}
                     >
-                      Artistes
+                      {tr('Artistes', 'Artists')}
                     </button>
                   </div>
 
                   <div className="relative flex-1">
-                    <Search className="w-4 h-4 text-[#6B7280] dark:text-[#9CA3AF] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+                    <Search className="w-4 h-4 text-[#525866] dark:text-[#9CA3AF] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
                     <input
                       type="text"
                       value={searchQuery}
                       onChange={(e) => setSearchQuery(e.target.value)}
+                      aria-label={
+                        searchMode === 'playlist'
+                          ? tr('Rechercher une playlist sur Deezer', 'Search a playlist on Deezer')
+                          : tr('Rechercher un artiste sur Deezer', 'Search an artist on Deezer')
+                      }
                       placeholder={
                         searchMode === 'playlist'
-                          ? 'Rechercher une playlist…'
-                          : 'Rechercher un artiste…'
+                          ? tr('Rechercher une playlist…', 'Search a playlist…')
+                          : tr('Rechercher un artiste…', 'Search an artist…')
                       }
-                      className="w-full min-h-[46px] pl-10 pr-10 rounded-xl bg-white dark:bg-[#171920] border border-black/10 dark:border-white/10 text-sm text-[#111318] dark:text-[#F5F4F0] placeholder:text-[#6B7280] focus:outline-none focus:border-[#10B981]"
+                      className="w-full min-h-[46px] pl-10 pr-10 rounded-xl bg-white dark:bg-[#171920] border border-black/10 dark:border-white/10 text-sm text-[#111318] dark:text-[#F5F4F0] placeholder:text-[#525866] dark:placeholder:text-[#9CA3AF] focus:border-[#10B981] focus-visible:ring-2 focus-visible:ring-[#10B981]"
                     />
                     {searching && (
                       <Loader2 className="w-4 h-4 text-[#10B981] animate-spin absolute right-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -676,7 +893,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                 {searchMode === 'playlist' && searchPlaylists.length > 0 && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[360px] overflow-y-auto pr-1">
                     {searchPlaylists.map((pl) => {
-                      const isSelected = selectedKey === `pl:${pl.id}`;
+                      const isSelected = selectedSourceKeys.has(`pl:${pl.id}`);
                       return (
                         <button
                           key={pl.id}
@@ -707,7 +924,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                               {pl.title}
                             </p>
                             <p className="text-xs text-[#5B606E] dark:text-[#9CA3AF] truncate">
-                              {pl.nbTracks} titres · {pl.creator}
+                              {tr(`${pl.nbTracks} titres`, `${pl.nbTracks} tracks`)} · {pl.creator}
                             </p>
                           </div>
                         </button>
@@ -719,7 +936,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                 {searchMode === 'artist' && searchArtists.length > 0 && (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 max-h-[360px] overflow-y-auto pr-1">
                     {searchArtists.map((artist) => {
-                      const isSelected = selectedKey === `artist:${artist.id}`;
+                      const isSelected = selectedSourceKeys.has(`artist:${artist.id}`);
                       return (
                         <button
                           key={artist.id}
@@ -750,7 +967,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                               {artist.name}
                             </p>
                             <p className="text-xs text-[#5B606E] dark:text-[#9CA3AF] font-mono tabular-nums">
-                              Top titres Deezer
+                              {tr('Top titres Deezer', 'Deezer Top Tracks')}
                             </p>
                           </div>
                         </button>
@@ -763,7 +980,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                   ((searchMode === 'playlist' && searchPlaylists.length === 0) ||
                     (searchMode === 'artist' && searchArtists.length === 0)) && (
                     <div className="rounded-2xl bg-white dark:bg-[#171920] border border-black/10 dark:border-white/10 p-6 text-center text-sm text-[#5B606E] dark:text-[#9CA3AF]">
-                      Recherchez une playlist ou un artiste.
+                      {tr('Recherchez une playlist ou un artiste.', 'Search for a playlist or an artist.')}
                     </div>
                   )}
               </div>
@@ -774,21 +991,21 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                 {customPlaylists.length === 0 ? (
                   <div className="rounded-2xl bg-white dark:bg-[#171920] border border-black/10 dark:border-white/10 p-6 text-center space-y-3">
                     <p className="text-sm text-[#5B606E] dark:text-[#9CA3AF]">
-                      Aucune playlist enregistrée.
+                      {tr('Aucune playlist enregistrée.', 'No saved playlists yet.')}
                     </p>
                     <button
                       type="button"
                       onClick={onOpenPlaylistStudio}
-                      className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#059669] hover:bg-[#047857] text-sm font-semibold text-white cursor-pointer"
+                      className="min-h-[44px] inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[#047857] hover:bg-[#065F46] text-sm font-semibold text-white cursor-pointer"
                     >
-                      <Music2 className="w-4 h-4" />
-                      Créer une playlist
+                      <Music2 className="w-4 h-4" aria-hidden="true" />
+                      {tr('Créer une playlist', 'Create a playlist')}
                     </button>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                     {customPlaylists.map((pl) => {
-                      const isSelected = selectedKey === `custom:${pl.id}`;
+                      const isSelected = selectedSourceKeys.has(`custom:${pl.id}`);
                       return (
                         <button
                           key={pl.id}
@@ -802,7 +1019,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                         >
                           <div className="flex items-center justify-between gap-2">
                             <span className="font-mono text-xs text-[#5B606E] dark:text-[#9CA3AF] tabular-nums">
-                              {pl.tracks.length} titres
+                              {tr(`${pl.tracks.length} titres`, `${pl.tracks.length} tracks`)}
                             </span>
                             {isSelected && <Check className="w-4 h-4 text-[#10B981]" />}
                           </div>
@@ -817,13 +1034,17 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
               </div>
             )}
 
-            {/* Selected Track Pool Preview with Compact Playable Covers */}
+            {/* Selected Track Pool Preview with Mix Tags & 1-Click Track Removal */}
             <div className="disco-card rounded-3xl p-5">
               <div className="flex items-center justify-between gap-3 pb-3 border-b border-black/10 dark:border-white/10">
                 <div className="min-w-0">
-                  <p className="text-xs text-[#5B606E] dark:text-[#9CA3AF]">Sélection</p>
+                  <p className="text-xs text-[#5B606E] dark:text-[#9CA3AF]">
+                    {mixSources.length > 1
+                      ? tr(`Mix de ${mixSources.length} sources`, `Mix of ${mixSources.length} sources`)
+                      : tr('Sélection', 'Selection')}
+                  </p>
                   <h2 className="font-display text-lg font-bold text-[#111318] dark:text-[#F5F4F0] truncate">
-                    {selectedTitle || 'Aucune sélection'}
+                    {selectedTitle || tr('Aucune sélection', 'No selection')}
                   </h2>
                 </div>
                 <div className="flex items-center gap-2 shrink-0">
@@ -831,12 +1052,12 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                     <button
                       type="button"
                       onClick={() =>
-                        onPrintCards(selectedTitle || 'Bingo Musical', tracks, gridSize)
+                        onPrintCards(selectedTitle || tr('Bingo Musical', 'Music Bingo'), tracks, gridSize)
                       }
                       className="min-h-[34px] px-2.5 py-1 rounded-lg bg-[#F4F5F7] dark:bg-[#1E212B] hover:bg-[#E7E9EE] dark:hover:bg-[#282C38] border border-black/10 dark:border-white/10 text-xs font-semibold text-[#111318] dark:text-[#F5F4F0] inline-flex items-center gap-1.5 whitespace-nowrap cursor-pointer"
                     >
                       <Printer className="w-3.5 h-3.5 text-[#6366F1]" />
-                      Imprimer
+                      {tr('Imprimer', 'Print')}
                     </button>
                   )}
                   {loadingTracks ? (
@@ -847,45 +1068,95 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                         tracks.length >= minNeeded ? 'text-emerald-700 dark:text-emerald-400' : 'text-amber-700 dark:text-amber-400'
                       }`}
                     >
-                      {tracks.length} titres
+                      {tr(`${tracks.length} titres`, `${tracks.length} tracks`)}
                     </span>
                   )}
                 </div>
               </div>
 
+              {mixSources.length > 1 && (
+                <div className="mt-3 flex flex-wrap gap-1.5">
+                  {mixSources.map((src) => (
+                    <span
+                      key={src.key}
+                      className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-[#F3ECFC] dark:bg-[#231C47] border border-[#6366F1]/25 text-xs font-semibold text-[#1A1330] dark:text-[#FAF7FF]"
+                    >
+                      <span className="truncate max-w-[160px]">{src.title}</span>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveMixSource(src.key)}
+                        aria-label={tr(`Retirer ${src.title} du mix`, `Remove ${src.title} from mix`)}
+                        className="text-[#574D73] dark:text-[#B8B0D4] hover:text-red-600 dark:hover:text-red-400 cursor-pointer"
+                      >
+                        <X className="w-3.5 h-3.5" />
+                      </button>
+                    </span>
+                  ))}
+                </div>
+              )}
+
               {fetchError && <p className="mt-3 text-xs text-red-600 dark:text-red-400">{fetchError}</p>}
 
               {!loadingTracks && tracks.length > 0 && (
-                <>
-                  <div className="mt-3 grid grid-cols-1 sm:grid-cols-2 gap-2.5 max-h-56 overflow-y-auto pr-1">
-                    {tracks.slice(0, 14).map((t) => (
-                      <div key={t.id} className="flex items-center gap-2.5 py-1 min-w-0">
+                <div className="mt-3 space-y-2.5">
+                  {tracks.length > 14 && (
+                    <div className="relative">
+                      <Search className="w-3.5 h-3.5 text-[#525866] dark:text-[#9CA3AF] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                      <input
+                        type="text"
+                        value={trackFilter}
+                        onChange={(e) => setTrackFilter(e.target.value)}
+                        aria-label={tr(
+                          'Filtrer un titre ou un artiste dans la sélection',
+                          'Filter a track or artist in the selection'
+                        )}
+                        placeholder={tr(
+                          'Filtrer un titre ou artiste pour le retirer…',
+                          'Filter a track or artist to remove…'
+                        )}
+                        className="w-full min-h-[40px] pl-8 pr-3 rounded-lg bg-[#F4F5F7] dark:bg-[#101218] border border-black/10 dark:border-white/10 text-xs text-[#111318] dark:text-[#F5F4F0] placeholder:text-[#525866] dark:placeholder:text-[#9CA3AF] focus:border-[#10B981] focus-visible:ring-2 focus-visible:ring-[#10B981]"
+                      />
+                    </div>
+                  )}
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 max-h-64 overflow-y-auto pr-1">
+                    {visibleTracks.map((t) => (
+                      <div
+                        key={t.id}
+                        className="group flex items-center gap-2 py-1 px-1.5 rounded-xl hover:bg-[#F4F5F7] dark:hover:bg-[#1E212B] transition-colors min-w-0"
+                      >
                         <PlayableCover
                           track={t}
-                          sizeClass="h-10 w-10"
+                          sizeClass="h-9 w-9"
                           roundedClass="rounded-lg"
                           buttonSize="xs"
                         />
-                        <div className="min-w-0">
+                        <div className="min-w-0 flex-1">
                           <p className="text-xs font-semibold text-[#111318] dark:text-[#F5F4F0] truncate">
                             {t.titleShort}
                           </p>
                           <p className="text-[11px] text-[#5B606E] dark:text-[#9CA3AF] truncate">{t.artist}</p>
                         </div>
+                        <button
+                          type="button"
+                          onClick={() => handleRemoveTrack(t.id)}
+                          aria-label={tr(`Retirer ${t.titleShort}`, `Remove ${t.titleShort}`)}
+                          title={tr('Retirer ce titre', 'Remove this track')}
+                          className="h-9 w-9 rounded-lg flex items-center justify-center text-[#525866] dark:text-[#9CA3AF] hover:text-red-600 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 shrink-0 transition-colors cursor-pointer"
+                        >
+                          <X className="w-3.5 h-3.5" aria-hidden="true" />
+                        </button>
                       </div>
                     ))}
                   </div>
-                  {tracks.length > 14 && (
-                    <p className="mt-2.5 text-xs text-[#5B606E] dark:text-[#9CA3AF]">
-                      + {tracks.length - 14} autres titres
-                    </p>
-                  )}
-                </>
+                </div>
               )}
 
               {!loadingTracks && tracks.length > 0 && tracks.length < minNeeded && (
                 <p className="mt-3 text-xs text-amber-700 dark:text-amber-400">
-                  Minimum {minNeeded} titres pour une grille {gridSize}×{gridSize}.
+                  {tr(
+                    `Minimum ${minNeeded} titres pour une grille ${gridSize}×${gridSize}.`,
+                    `At least ${minNeeded} tracks required for a ${gridSize}×${gridSize} card.`
+                  )}
                 </p>
               )}
             </div>
@@ -897,12 +1168,12 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
             className="lg:col-span-5 disco-card rounded-3xl p-4 sm:p-6 space-y-5 min-w-0"
           >
             <h2 className="font-display text-2xl font-bold text-[#1A1330] dark:text-[#FAF7FF]">
-              Paramètres
+              {tr('Paramètres', 'Settings')}
             </h2>
 
             <div className="space-y-1.5">
               <label htmlFor="host-name" className="block text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">
-                Pseudo & avatar
+                {tr('Pseudo & avatar', 'Nickname & avatar')}
               </label>
               <input
                 id="host-name"
@@ -911,8 +1182,8 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                 maxLength={24}
                 value={playerName}
                 onChange={(e) => setPlayerName(e.target.value)}
-                placeholder="Votre pseudo"
-                className="w-full min-h-[44px] px-4 rounded-xl bg-[#F4F5F7] dark:bg-[#101218] border border-black/10 dark:border-white/10 text-sm text-[#111318] dark:text-[#F5F4F0] placeholder:text-[#6B7280] focus:outline-none focus:border-[#10B981]"
+                placeholder={tr('Votre pseudo', 'Your nickname')}
+                className="w-full min-h-[44px] px-4 rounded-xl bg-[#F4F5F7] dark:bg-[#101218] border border-black/10 dark:border-white/10 text-sm text-[#111318] dark:text-[#F5F4F0] placeholder:text-[#525866] dark:placeholder:text-[#9CA3AF] focus:border-[#10B981] focus-visible:ring-2 focus-visible:ring-[#10B981]"
               />
               <div className="grid grid-cols-6 gap-1 pt-1">
                 {AVATAR_EMOJIS.map((emoji) => (
@@ -920,9 +1191,9 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                     key={emoji}
                     type="button"
                     onClick={() => setAvatarEmoji(emoji)}
-                    aria-label={`Choisir l'avatar ${emoji}`}
+                    aria-label={tr(`Choisir l'avatar ${emoji}`, `Choose avatar ${emoji}`)}
                     aria-pressed={avatarEmoji === emoji}
-                    className={`h-9 rounded-lg text-base flex items-center justify-center border transition-all cursor-pointer ${
+                    className={`h-10 rounded-lg text-base flex items-center justify-center border transition-all cursor-pointer ${
                       avatarEmoji === emoji
                         ? 'bg-emerald-50 dark:bg-emerald-950/50 border-[#10B981] scale-105'
                         : 'bg-[#F4F5F7] dark:bg-[#101218] border-transparent hover:border-black/15 dark:hover:border-white/15'
@@ -937,120 +1208,144 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
             {/* Playback Mode Toggle */}
             <div className="space-y-2">
               <span className="block text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">
-                Mode d’écoute
+                {tr('Mode d’écoute', 'Playback mode')}
               </span>
               <div className="grid grid-cols-2 gap-2">
-                <button
-                  type="button"
-                  onClick={() => setAmbientMode(false)}
-                  className={`min-h-[52px] sm:min-h-[60px] min-w-0 rounded-xl p-2 sm:p-2.5 border sm:border-2 text-left transition-colors cursor-pointer ${
-                    !ambientMode
-                      ? 'border-[#10B981] bg-emerald-50/70 dark:bg-emerald-950/35 text-[#111318] dark:text-[#F5F4F0]'
-                      : 'bg-[#F4F5F7] dark:bg-[#101218] border-transparent text-[#374151] dark:text-[#D1D5DB] hover:border-black/15 dark:hover:border-white/15'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-bold truncate">
-                    <Disc3 className={`w-3.5 h-3.5 shrink-0 ${!ambientMode ? 'text-[#059669] dark:text-emerald-400' : ''}`} />
-                    <span className="truncate">DJ intégré</span>
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-[#5B606E] dark:text-[#9CA3AF] leading-snug">
-                    Extraits aléatoires
-                  </div>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setAmbientMode(true)}
-                  className={`min-h-[52px] sm:min-h-[60px] min-w-0 rounded-xl p-2 sm:p-2.5 border sm:border-2 text-left transition-colors cursor-pointer ${
-                    ambientMode
-                      ? 'border-[#6366F1] bg-indigo-50/80 dark:bg-indigo-950/40 text-[#111318] dark:text-[#F5F4F0]'
-                      : 'bg-[#F4F5F7] dark:bg-[#101218] border-transparent text-[#374151] dark:text-[#D1D5DB] hover:border-black/15 dark:hover:border-white/15'
-                  }`}
-                >
-                  <div className="flex items-center gap-1.5 text-xs font-bold truncate">
-                    <Headphones className={`w-3.5 h-3.5 shrink-0 ${ambientMode ? 'text-[#6366F1] dark:text-indigo-400' : ''}`} />
-                    <span className="truncate">Boîte de nuit</span>
-                  </div>
-                  <div className="mt-0.5 text-[11px] text-[#5B606E] dark:text-[#9CA3AF] leading-snug">
-                    Écoute live libre
-                  </div>
-                </button>
+                {([
+                  [
+                    false,
+                    tr('DJ intégré', 'Built-in DJ'),
+                    tr('Extraits aléatoires', 'Random previews'),
+                    Disc3,
+                    'border-[#10B981] bg-emerald-50/70 dark:bg-emerald-950/35 text-[#111318] dark:text-[#F5F4F0]',
+                    'text-[#047857] dark:text-emerald-400',
+                  ],
+                  [
+                    true,
+                    tr('Boîte de nuit', 'Live Club'),
+                    tr('Écoute live libre', 'Live room audio'),
+                    Headphones,
+                    'border-[#6366F1] bg-indigo-50/80 dark:bg-indigo-950/40 text-[#111318] dark:text-[#F5F4F0]',
+                    'text-[#6366F1] dark:text-indigo-400',
+                  ],
+                ] as const).map(([isAmb, title, subtitle, Icon, activeCls, iconCls]) => {
+                  const selected = ambientMode === isAmb;
+                  return (
+                    <button
+                      key={String(isAmb)}
+                      type="button"
+                      aria-pressed={selected}
+                      onClick={() => setAmbientMode(isAmb)}
+                      className={`min-h-[52px] sm:min-h-[60px] min-w-0 rounded-xl p-2 sm:p-2.5 border sm:border-2 text-left transition-colors cursor-pointer ${
+                        selected
+                          ? activeCls
+                          : 'bg-[#F4F5F7] dark:bg-[#101218] border-transparent text-[#374151] dark:text-[#D1D5DB] hover:border-black/15 dark:hover:border-white/15'
+                      }`}
+                    >
+                      <div className="flex items-center gap-1.5 text-xs font-bold truncate">
+                        <Icon className={`w-3.5 h-3.5 shrink-0 ${selected ? iconCls : ''}`} />
+                        <span className="truncate">{title}</span>
+                      </div>
+                      <div className="mt-0.5 text-[11px] text-[#5B606E] dark:text-[#9CA3AF] leading-snug">
+                        {subtitle}
+                      </div>
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
             <div className="space-y-2">
-              <span className="block text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">Taille de la grille</span>
+              <span className="block text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">
+                {tr('Taille de la grille', 'Grid size')}
+              </span>
               <div className="grid grid-cols-3 gap-2">
-                {(
-                  [
-                    [3, '3×3', 'Rapide'],
-                    [4, '4×4', 'Classique'],
-                    [5, '5×5', 'Grand'],
-                  ] as const
-                ).map(([size, label, desc]) => (
+                {GRID_SIZE_OPTIONS.map(([size, label, descFr, descEn]) => (
                   <button
                     key={size}
                     type="button"
+                    aria-pressed={gridSize === size}
                     onClick={() => setGridSize(size)}
                     className={`min-h-[46px] sm:min-h-[54px] min-w-0 rounded-xl p-1.5 sm:p-2.5 border sm:border-2 text-left transition-colors cursor-pointer ${
                       gridSize === size
-                        ? 'bg-[#059669] border-[#059669] text-white'
+                        ? 'bg-[#047857] border-[#047857] text-white'
                         : 'bg-[#F4F5F7] dark:bg-[#101218] border-transparent text-[#374151] dark:text-[#D1D5DB] hover:border-black/20 dark:hover:border-white/20'
                     }`}
                   >
                     <div className="font-mono text-xs sm:text-sm font-bold">{label}</div>
-                    <div className="text-[11px] opacity-85 truncate">{desc}</div>
+                    <div className="text-[11px] opacity-85 truncate">{tr(descFr, descEn)}</div>
                   </button>
                 ))}
               </div>
             </div>
 
             <div className="space-y-2">
-              <span className="block text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">Condition de victoire</span>
-              <div className="grid grid-cols-3 gap-2">
-                {(
-                  [
-                    ['line', '1 Ligne', '1 Ligne'],
-                    ['two_lines', '2 Lignes', '2 Lignes'],
-                    ['full_house', 'Plein', 'Carton plein'],
-                  ] as const
-                ).map(([mode, shortLabel, fullLabel]) => (
+              <span className="block text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">
+                {tr('Condition de victoire', 'Win condition')}
+              </span>
+              <div className="grid grid-cols-2 gap-2">
+                {WIN_MODE_OPTIONS.map(([mode, descFr, descEn]) => (
                   <button
                     key={mode}
                     type="button"
+                    aria-pressed={winMode === mode}
                     onClick={() => setWinMode(mode)}
-                    className={`min-h-[38px] sm:min-h-[42px] min-w-0 px-1.5 sm:px-2 rounded-xl border sm:border-2 text-xs font-semibold transition-colors whitespace-nowrap truncate cursor-pointer ${
+                    className={`min-h-[46px] min-w-0 px-2.5 py-2 rounded-xl border sm:border-2 text-left transition-colors cursor-pointer ${
                       winMode === mode
-                        ? 'bg-[#059669] border-[#059669] text-white'
+                        ? 'bg-[#047857] border-[#047857] text-white'
                         : 'bg-[#F4F5F7] dark:bg-[#101218] border-transparent text-[#374151] dark:text-[#D1D5DB] hover:border-black/20 dark:hover:border-white/20'
                     }`}
                   >
-                    <span className="min-[400px]:hidden">{shortLabel}</span>
-                    <span className="hidden min-[400px]:inline">{fullLabel}</span>
+                    <div className="text-xs font-bold truncate">{getWinModeName(mode)}</div>
+                    <div className="text-[11px] opacity-85 truncate">{tr(descFr, descEn)}</div>
                   </button>
                 ))}
               </div>
             </div>
 
+            <label className="flex items-start justify-between gap-4 pt-1 cursor-pointer">
+              <div>
+                <p className="text-sm font-semibold text-[#111318] dark:text-[#F5F4F0]">
+                  {tr('Mode Équipes / Tables', 'Teams / Tables mode')}
+                </p>
+                <p className="text-xs text-[#5B606E] dark:text-[#9CA3AF]">
+                  {tr(
+                    '4 tables colorées avec classement collectif en direct.',
+                    '4 color-coded tables with a live team leaderboard.'
+                  )}
+                </p>
+              </div>
+              <input
+                type="checkbox"
+                checked={teamMode}
+                onChange={(e) => setTeamMode(e.target.checked)}
+                className="mt-0.5 h-5 w-5 accent-[#6366F1] rounded cursor-pointer shrink-0"
+              />
+            </label>
+
             {ambientMode ? (
               <div className="rounded-2xl bg-indigo-50/70 dark:bg-indigo-950/35 border border-indigo-200 dark:border-indigo-500/30 p-3.5 text-xs text-indigo-950 dark:text-indigo-200 leading-relaxed">
-                Pas de tirage auto : cochez les titres entendus sur place ou via le micro.
+                {tr(
+                  'Pas de tirage auto : cochez les titres entendus sur place ou via le micro.',
+                  'No automatic draw: mark songs you hear live in the venue or via the microphone.'
+                )}
               </div>
             ) : (
               <div className="space-y-3 pt-2 border-t border-black/10 dark:border-white/10">
                 <div className="space-y-1.5">
                   <span className="block text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">
-                    Durée des extraits
+                    {tr('Durée des extraits', 'Clip duration')}
                   </span>
                   <div className="grid grid-cols-4 gap-1.5">
                     {([10, 15, 20, 30] as ClipDurationSec[]).map((sec) => (
                       <button
                         key={sec}
                         type="button"
+                        aria-pressed={clipDurationSec === sec}
                         onClick={() => setClipDurationSec(sec)}
-                        className={`min-h-[34px] rounded-lg border font-mono text-xs font-bold transition-colors cursor-pointer ${
+                        className={`min-h-[40px] rounded-lg border font-mono text-xs font-bold transition-colors cursor-pointer ${
                           clipDurationSec === sec
-                            ? 'bg-[#059669] border-[#059669] text-white'
+                            ? 'bg-[#047857] border-[#047857] text-white'
                             : 'bg-[#F4F5F7] dark:bg-[#101218] border-transparent text-[#374151] dark:text-[#D1D5DB] hover:border-black/20 dark:hover:border-white/20'
                         }`}
                       >
@@ -1063,10 +1358,52 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                 <label className="flex items-start justify-between gap-4 cursor-pointer">
                   <div>
                     <p className="text-sm font-semibold text-[#111318] dark:text-[#F5F4F0]">
-                      Mode Blind Test
+                      {tr('Mode Auto-DJ', 'Auto-DJ mode')}
                     </p>
                     <p className="text-xs text-[#5B606E] dark:text-[#9CA3AF]">
-                      Titres masqués jusqu’à révélation.
+                      {tr('Enchaîne les morceaux automatiquement.', 'Automatically plays the next track.')}
+                    </p>
+                  </div>
+                  <input
+                    type="checkbox"
+                    checked={autoDj}
+                    onChange={(e) => setAutoDj(e.target.checked)}
+                    className="mt-0.5 h-5 w-5 accent-[#047857] rounded cursor-pointer shrink-0"
+                  />
+                </label>
+
+                {autoDj && (
+                  <div className="flex items-center justify-between gap-3 pl-3 border-l border-[#10B981]/30">
+                    <span className="text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">
+                      {tr('Pause entre titres', 'Pause between tracks')}
+                    </span>
+                    <div className="inline-flex items-center gap-1">
+                      {([3, 5, 8] as AutoDjPauseSec[]).map((sec) => (
+                        <button
+                          key={sec}
+                          type="button"
+                          aria-pressed={autoDjPauseSec === sec}
+                          onClick={() => setAutoDjPauseSec(sec)}
+                          className={`min-h-[38px] px-2.5 rounded-lg font-mono text-xs font-bold transition-colors cursor-pointer ${
+                            autoDjPauseSec === sec
+                              ? 'bg-[#047857] text-white'
+                              : 'bg-[#F4F5F7] dark:bg-[#101218] text-[#5B606E] dark:text-[#9CA3AF] hover:text-[#111318] dark:hover:text-[#F5F4F0]'
+                          }`}
+                        >
+                          {sec} s
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <label className="flex items-start justify-between gap-4 cursor-pointer">
+                  <div>
+                    <p className="text-sm font-semibold text-[#111318] dark:text-[#F5F4F0]">
+                      {tr('Mode Blind Test', 'Blind Test mode')}
+                    </p>
+                    <p className="text-xs text-[#5B606E] dark:text-[#9CA3AF]">
+                      {tr('Titres masqués jusqu’à révélation.', 'Track titles stay hidden until revealed.')}
                     </p>
                   </div>
                   <input
@@ -1081,10 +1418,13 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                   <label className="flex items-start justify-between gap-4 pl-3 border-l border-[#6366F1]/25 cursor-pointer">
                     <div>
                       <p className="text-xs font-semibold text-[#111318] dark:text-[#F5F4F0]">
-                        Révélation auto (5 dernières sec.)
+                        {tr('Révélation auto (5 dernières sec.)', 'Auto-reveal (last 5 sec.)')}
                       </p>
                       <p className="text-[11px] text-[#5B606E] dark:text-[#9CA3AF]">
-                        Affiche la réponse automatiquement en fin d’extrait.
+                        {tr(
+                          'Affiche la réponse automatiquement en fin d’extrait.',
+                          'Automatically reveals the answer at the end of the clip.'
+                        )}
                       </p>
                     </div>
                     <input
@@ -1099,10 +1439,10 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                 <label className="flex items-start justify-between gap-4 cursor-pointer">
                   <div>
                     <p className="text-sm font-semibold text-[#111318] dark:text-[#F5F4F0]">
-                      Son chez les joueurs
+                      {tr('Son chez les joueurs', 'Audio on player devices')}
                     </p>
                     <p className="text-xs text-[#5B606E] dark:text-[#9CA3AF]">
-                      Utile pour jouer à distance.
+                      {tr('Utile pour jouer à distance.', 'Great for playing remotely.')}
                     </p>
                   </div>
                   <input
@@ -1116,10 +1456,10 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
                 <label className="flex items-start justify-between gap-4 cursor-pointer">
                   <div>
                     <p className="text-sm font-semibold text-[#111318] dark:text-[#F5F4F0]">
-                      Jouer avec ma grille
+                      {tr('Jouer avec ma grille', 'Play with my own card')}
                     </p>
                     <p className="text-xs text-[#5B606E] dark:text-[#9CA3AF]">
-                      Décochez pour animer en DJ uniquement.
+                      {tr('Décochez pour animer en DJ uniquement.', 'Uncheck to host as DJ only.')}
                     </p>
                   </div>
                   <input
@@ -1134,7 +1474,7 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
 
             {socketError && (
               <p className="rounded-xl bg-red-50 dark:bg-red-950/40 border border-red-200 dark:border-red-500/30 px-3.5 py-2.5 text-xs text-red-700 dark:text-red-300">
-                {socketError}
+                {ts(socketError)}
               </p>
             )}
 
@@ -1144,23 +1484,23 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
               className={`w-full min-h-[44px] sm:min-h-[50px] inline-flex items-center justify-center gap-2 rounded-xl sm:rounded-2xl disabled:opacity-40 disabled:cursor-not-allowed px-5 sm:px-6 py-2.5 sm:py-3 font-display text-sm sm:text-base font-bold text-white transition-colors cursor-pointer active:scale-[0.98] ${
                 ambientMode
                   ? 'bg-[#6366F1] hover:bg-[#4F46E5]'
-                  : 'bg-[#059669] hover:bg-[#047857]'
+                  : 'bg-[#047857] hover:bg-[#065F46]'
               }`}
             >
               {connecting ? (
                 <>
                   <Loader2 className="w-5 h-5 animate-spin" />
-                  Ouverture…
+                  {tr('Ouverture…', 'Opening…')}
                 </>
               ) : ambientMode ? (
                 <>
                   <Headphones className="w-5 h-5" />
-                  Ouvrir le salon
+                  {tr('Ouvrir le salon', 'Open room')}
                 </>
               ) : (
                 <>
                   <Play className="w-5 h-5" />
-                  Ouvrir le salon
+                  {tr('Ouvrir le salon', 'Open room')}
                 </>
               )}
             </button>

@@ -8,7 +8,7 @@ import React, {
   useState,
 } from 'react';
 import type {BingoTrack} from '../types/bingo.ts';
-import {apiUrl} from '../utils/api.ts';
+import {apiUrl, isDeezerPreviewExpiringSoon} from '../utils/api.ts';
 
 interface AudioPreviewContextValue {
   playingTrack: BingoTrack | null;
@@ -49,7 +49,10 @@ export const AudioPreviewProvider: React.FC<{children: React.ReactNode}> = ({
     if (!audio) return;
 
     const shouldUseProxy =
-      useProxy || !track.preview || brokenDirectIdsRef.current.has(track.id);
+      useProxy ||
+      !track.preview ||
+      brokenDirectIdsRef.current.has(track.id) ||
+      isDeezerPreviewExpiringSoon(track.preview);
     const src = shouldUseProxy ? getProxyPreviewUrl(track.id) : track.preview;
 
     const attemptId = ++playAttemptIdRef.current;

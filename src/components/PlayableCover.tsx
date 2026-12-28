@@ -4,6 +4,7 @@ import {
   useAudioPreview,
   useAudioPreviewProgress,
 } from '../context/AudioPreviewContext.tsx';
+import {useI18n} from '../context/I18nContext.tsx';
 import type {BingoTrack} from '../types/bingo.ts';
 import {hapticPlay} from '../utils/haptics.ts';
 
@@ -36,6 +37,7 @@ export const PlayableCover: React.FC<PlayableCoverProps> = React.memo(
     buttonSize = 'sm',
   }) => {
     const {playingTrack, isPlaying, toggleTrack} = useAudioPreview();
+    const {tr} = useI18n();
     const [imgFailed, setImgFailed] = useState(false);
 
     const active = playingTrack?.id === track.id && isPlaying;
@@ -65,15 +67,15 @@ export const PlayableCover: React.FC<PlayableCoverProps> = React.memo(
         onClick={handleClick}
         aria-label={
           active
-            ? `Mettre en pause ${track.titleShort}`
-            : `Écouter un extrait de ${track.titleShort}`
+            ? tr(`Mettre en pause ${track.titleShort}`, `Pause ${track.titleShort}`)
+            : tr(`Écouter un extrait de ${track.titleShort}`, `Play preview of ${track.titleShort}`)
         }
         className={`group/cover relative ${sizeClass} ${roundedClass} overflow-hidden bg-[#E5E7EB] dark:bg-[#232734] shrink-0 flex items-center justify-center focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#10B981] cursor-pointer`}
       >
         {track.cover && !imgFailed ? (
           <img
             src={track.coverBig || track.cover}
-            alt={`Pochette de ${track.titleShort}`}
+            alt={tr(`Pochette de ${track.titleShort}`, `Cover art for ${track.titleShort}`)}
             loading="lazy"
             decoding="async"
             referrerPolicy="no-referrer"

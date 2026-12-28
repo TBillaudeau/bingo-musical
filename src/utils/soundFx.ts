@@ -1,4 +1,29 @@
 let audioCtx: AudioContext | null = null;
+let suspendTimer: number | null = null;
+let visibilityHooked = false;
+
+function suspendIfIdle(): void {
+  if (suspendTimer !== null) {
+    window.clearTimeout(suspendTimer);
+    suspendTimer = null;
+  }
+  if (audioCtx && audioCtx.state === 'running') {
+    audioCtx.suspend().catch(() => {});
+  }
+}
+
+function scheduleIdleSuspend(afterMs: number): void {
+  if (typeof window === 'undefined') return;
+  if (suspendTimer !== null) {
+    window.clearTimeout(suspendTimer);
+  }
+  suspendTimer = window.setTimeout(() => {
+    suspendTimer = null;
+    if (audioCtx && audioCtx.state === 'running') {
+      audioCtx.suspend().catch(() => {});
+    }
+  }, Math.max(2500, afterMs));
+}
 
 function getCtx(): AudioContext | null {
   if (typeof window === 'undefined') return null;
@@ -8,6 +33,14 @@ function getCtx(): AudioContext | null {
       (window as unknown as {webkitAudioContext?: typeof AudioContext}).webkitAudioContext;
     if (!AudioContextCtor) return null;
     audioCtx = new AudioContextCtor();
+    if (!visibilityHooked && typeof document !== 'undefined') {
+      visibilityHooked = true;
+      document.addEventListener('visibilitychange', () => {
+        if (document.visibilityState === 'hidden') {
+          suspendIfIdle();
+        }
+      });
+    }
   }
   if (audioCtx.state === 'suspended') {
     audioCtx.resume().catch(() => {});
@@ -37,6 +70,7 @@ function playTone(
     gain.connect(ctx.destination);
     osc.start(now);
     osc.stop(now + duration + 0.02);
+    scheduleIdleSuspend((delay + duration) * 1000 + 2500);
   } catch {
     // Ignore audio context errors on restricted devices
   }

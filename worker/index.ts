@@ -5,17 +5,18 @@ import {
   validateAmbientRequestBody,
 } from '../src/shared/ambientMatch.ts';
 import {
-  deduplicateTracks,
-  fetchDeezerJson,
+  fetchDeezerArtistTop,
+  fetchDeezerCoverImage,
+  fetchDeezerPlaylist,
   fetchDeezerPreviewAudio,
   fetchTracksForPreset,
   fetchTrendingTracks,
-  normalizeTrack,
   refreshDeezerTracks,
   searchDeezerCatalog,
 } from '../src/shared/deezer.ts';
+import {getLrclibLyrics, searchLrclibLyrics} from '../src/shared/lrclib.ts';
 import {CURATED_PRESETS, PUBLIC_PRESETS} from '../src/shared/presets.ts';
-import type {BingoTrack} from '../src/types/bingo.ts';
+import {ROOM_ALPHABET, createKeyedRateLimiter} from '../src/shared/roomEngine.ts';
 
 export {BingoRoomDO} from './bingoRoomDO.ts';
 
@@ -127,7 +128,6 @@ async function withEdgeCache(
   }
 }
 
-const ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
 function generateRoomCode(): string {
   const bytes = new Uint8Array(4);
   crypto.getRandomValues(bytes);
@@ -142,26 +142,14 @@ const DEFAULT_GEMINI_MODEL = 'gemini-2.5-flash';
 const WORKER_CSP_POLICY =
   "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; font-src 'self'; img-src 'self' data: blob: https://*.dzcdn.net https://*.deezer.com; media-src 'self' blob: https://*.dzcdn.net; connect-src 'self' https: wss: ws:; worker-src 'self'; manifest-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'";
 
-const workerAmbientRateMap = new Map<string, number[]>();
-function isWorkerAmbientRateLimited(ip: string): boolean {
-  const now = Date.now();
-  const windowMs = 60_000;
-  const maxRequests = 24;
-  const recent = (workerAmbientRateMap.get(ip) ?? []).filter((ts) => now - ts < windowMs);
-  if (recent.length >= maxRequests) {
-    workerAmbientRateMap.set(ip, recent);
-    return true;
-  }
-  recent.push(now);
-  workerAmbientRateMap.set(ip, recent);
-  if (workerAmbientRateMap.size > 400) {
-    for (const [key, list] of workerAmbientRateMap.entries()) {
-      if (list.every((ts) => now - ts >= windowMs)) {
-        workerAmbientRateMap.delete(key);
-      }
-    }
-  }
-  return false;
+const isWorkerRateLimited = createKeyedRateLimiter(1000);
+
+function getClientIp(request: Request): string {
+  return (
+    request.headers.get('CF-Connecting-IP') ||
+    request.headers.get('X-Forwarded-For')?.split(',')[0]?.trim() ||
+    'unknown'
+  );
 }
 
 function applySecurityHeaders(headers: Headers, includeCsp: boolean): void {
@@ -257,7 +245,7 @@ async function handleApiRequest(
       jsonResponse(
         {presets: PUBLIC_PRESETS},
         200,
-        {'Cache-Control': 'public, max-age=3600', ...cors}
+        {'Cache-Control': 'public, max-age=86400, s-maxage=86400', ...cors}
       )
     );
   }
@@ -270,7 +258,7 @@ async function handleApiRequest(
         return jsonResponse(
           {tracks},
           200,
-          {'Cache-Control': 'public, max-age=300', ...cors}
+          {'Cache-Control': 'public, max-age=900, s-maxage=1800, stale-while-revalidate=3600', ...cors}
         );
       } catch {
         return jsonResponse(
@@ -312,7 +300,7 @@ async function handleApiRequest(
             tracks,
           },
           200,
-          {'Cache-Control': 'public, max-age=300', ...cors}
+          {'Cache-Control': 'public, max-age=600, s-maxage=1800, stale-while-revalidate=3600', ...cors}
         );
       } catch {
         return jsonResponse(
@@ -336,12 +324,19 @@ async function handleApiRequest(
     }
 
     return withEdgeCache(request, ctx, cors, async () => {
+      if (isWorkerRateLimited(getClientIp(request), 'search', 80)) {
+        return jsonResponse(
+          {error: 'Trop de recherches Deezer. Patientez un instant.'},
+          429,
+          {'Retry-After': '30', ...cors}
+        );
+      }
       try {
         const result = await searchDeezerCatalog(rawQ, searchType);
         return jsonResponse(
           result,
           200,
-          {'Cache-Control': 'public, max-age=120', ...cors}
+          {'Cache-Control': 'public, max-age=300, s-maxage=900', ...cors}
         );
       } catch {
         return jsonResponse(
@@ -359,24 +354,11 @@ async function handleApiRequest(
     const id = playlistMatch[1];
     return withEdgeCache(request, ctx, cors, async () => {
       try {
-        const [meta, trackPage] = await Promise.all([
-          fetchDeezerJson(`/playlist/${id}`),
-          fetchDeezerJson(`/playlist/${id}/tracks?limit=100`),
-        ]);
-        const items = Array.isArray(trackPage.data) ? trackPage.data : [];
-        const tracks = deduplicateTracks(
-          items
-            .map((item) => normalizeTrack(item as Record<string, unknown>))
-            .filter((t): t is BingoTrack => t !== null)
-        );
+        const playlist = await fetchDeezerPlaylist(id);
         return jsonResponse(
-          {
-            id: Number(id),
-            title: typeof meta.title === 'string' ? meta.title : 'Playlist Deezer',
-            tracks,
-          },
+          playlist,
           200,
-          {'Cache-Control': 'public, max-age=300', ...cors}
+          {'Cache-Control': 'public, max-age=600, s-maxage=1800, stale-while-revalidate=3600', ...cors}
         );
       } catch {
         return jsonResponse(
@@ -394,17 +376,11 @@ async function handleApiRequest(
     const id = artistMatch[1];
     return withEdgeCache(request, ctx, cors, async () => {
       try {
-        const data = await fetchDeezerJson(`/artist/${id}/top?limit=50`);
-        const items = Array.isArray(data.data) ? data.data : [];
-        const tracks = deduplicateTracks(
-          items
-            .map((item) => normalizeTrack(item as Record<string, unknown>))
-            .filter((t): t is BingoTrack => t !== null)
-        );
+        const artistTop = await fetchDeezerArtistTop(id);
         return jsonResponse(
-          {tracks},
+          artistTop,
           200,
-          {'Cache-Control': 'public, max-age=300', ...cors}
+          {'Cache-Control': 'public, max-age=600, s-maxage=1800, stale-while-revalidate=3600', ...cors}
         );
       } catch {
         return jsonResponse(
@@ -421,6 +397,13 @@ async function handleApiRequest(
   if (request.method === 'GET' && previewMatch) {
     const trackId = previewMatch[1];
     return withEdgeCache(request, ctx, cors, async () => {
+      if (isWorkerRateLimited(getClientIp(request), 'preview', 180)) {
+        return jsonResponse(
+          {error: 'Trop de requêtes audio. Patientez quelques secondes.'},
+          429,
+          {'Retry-After': '30', ...cors}
+        );
+      }
       try {
         const result = await fetchDeezerPreviewAudio(trackId);
         if (!result.ok) {
@@ -430,7 +413,7 @@ async function handleApiRequest(
           status: 200,
           headers: {
             'Content-Type': 'audio/mpeg',
-            'Cache-Control': 'public, max-age=300',
+            'Cache-Control': 'public, max-age=900, s-maxage=1800',
             'X-Content-Type-Options': 'nosniff',
             ...cors,
           },
@@ -445,8 +428,39 @@ async function handleApiRequest(
     });
   }
 
+  // GET /api/deezer/cover?url=...
+  if (request.method === 'GET' && pathname === '/api/deezer/cover') {
+    const rawCoverUrl = String(url.searchParams.get('url') || '').trim();
+    return withEdgeCache(request, ctx, cors, async () => {
+      try {
+        const result = await fetchDeezerCoverImage(rawCoverUrl);
+        if (!result.ok) {
+          return jsonResponse({error: result.error}, result.status, cors);
+        }
+        return new Response(result.bytes, {
+          status: 200,
+          headers: {
+            'Content-Type': result.contentType,
+            'Cache-Control': 'public, max-age=604800, s-maxage=2592000, immutable',
+            'X-Content-Type-Options': 'nosniff',
+            ...cors,
+          },
+        });
+      } catch {
+        return jsonResponse({error: 'Impossible de charger cette pochette.'}, 502, cors);
+      }
+    });
+  }
+
   // POST /api/deezer/refresh-tracks
   if (request.method === 'POST' && pathname === '/api/deezer/refresh-tracks') {
+    if (isWorkerRateLimited(getClientIp(request), 'refresh', 30)) {
+      return jsonResponse(
+        {error: 'Trop de rafraîchissements de titres. Patientez un instant.'},
+        429,
+        {'Retry-After': '30', ...cors}
+      );
+    }
     const parsedBody = await readJsonWithLimit(request, 64 * 1024);
     if (!parsedBody.ok) {
       return jsonResponse({error: parsedBody.error}, parsedBody.status, cors);
@@ -481,10 +495,86 @@ async function handleApiRequest(
     }
   }
 
+  // GET /api/lyrics/search?q=...
+  if (request.method === 'GET' && pathname === '/api/lyrics/search') {
+    const rawQ = String(url.searchParams.get('q') || '').trim().slice(0, 100);
+    if (rawQ.length < 2) {
+      return jsonResponse(
+        {error: 'Veuillez saisir au moins 2 caractères pour chercher des paroles.'},
+        400,
+        cors
+      );
+    }
+
+    return withEdgeCache(request, ctx, cors, async () => {
+      if (isWorkerRateLimited(getClientIp(request), 'lyrics', 60)) {
+        return jsonResponse(
+          {error: 'Trop de recherches de paroles. Patientez un instant.'},
+          429,
+          {'Retry-After': '30', ...cors}
+        );
+      }
+      try {
+        const results = await searchLrclibLyrics(rawQ);
+        return jsonResponse(
+          {results},
+          200,
+          {'Cache-Control': 'public, max-age=1800, s-maxage=43200', ...cors}
+        );
+      } catch {
+        return jsonResponse(
+          {error: 'Impossible de charger les paroles pour le moment.'},
+          502,
+          cors
+        );
+      }
+    });
+  }
+
+  // GET /api/lyrics/get?track=...&artist=...&duration=...
+  if (request.method === 'GET' && pathname === '/api/lyrics/get') {
+    const rawTrack = String(url.searchParams.get('track') || '').trim().slice(0, 120);
+    const rawArtist = String(url.searchParams.get('artist') || '').trim().slice(0, 120);
+    const rawDuration = Number(url.searchParams.get('duration') || '0');
+
+    if (!rawTrack) {
+      return jsonResponse({error: 'Titre de chanson invalide.'}, 400, cors);
+    }
+
+    const validDuration =
+      Number.isFinite(rawDuration) && rawDuration > 10 && rawDuration <= 3600
+        ? Math.round(rawDuration)
+        : undefined;
+
+    return withEdgeCache(request, ctx, cors, async () => {
+      if (isWorkerRateLimited(getClientIp(request), 'lyrics', 60)) {
+        return jsonResponse(
+          {error: 'Trop de recherches de paroles. Patientez un instant.'},
+          429,
+          {'Retry-After': '30', ...cors}
+        );
+      }
+      try {
+        const lyrics = await getLrclibLyrics(rawTrack, rawArtist, validDuration);
+        return jsonResponse(
+          {lyrics},
+          200,
+          {'Cache-Control': 'public, max-age=3600, s-maxage=86400', ...cors}
+        );
+      } catch {
+        return jsonResponse(
+          {error: 'Impossible de charger les paroles pour le moment.'},
+          502,
+          cors
+        );
+      }
+    });
+  }
+
   // POST /api/ambient/identify
   if (request.method === 'POST' && pathname === '/api/ambient/identify') {
-    const clientIp = request.headers.get('CF-Connecting-IP') || 'unknown';
-    if (isWorkerAmbientRateLimited(clientIp)) {
+    const clientIp = getClientIp(request);
+    if (isWorkerRateLimited(clientIp, 'ambient', 24)) {
       return jsonResponse(
         {error: 'Trop d’analyses audio par minute. Patientez quelques secondes.'},
         429,
@@ -632,7 +722,11 @@ async function handleApiRequest(
       const stub = env.BINGO_ROOMS.get(env.BINGO_ROOMS.idFromName(code));
       const resp = await stub.fetch('https://room/info');
       const data = await resp.json();
-      return jsonResponse(data, resp.status, cors);
+      return jsonResponse(
+        data,
+        resp.status,
+        resp.ok ? {'Cache-Control': 'public, max-age=5', ...cors} : cors
+      );
     } catch {
       return jsonResponse({exists: false, error: 'Impossible de vérifier ce salon.'}, 502, cors);
     }
@@ -644,6 +738,12 @@ async function handleApiRequest(
 async function handleWebSocketUpgrade(request: Request, env: WorkerEnv): Promise<Response> {
   if (!env.BINGO_ROOMS) {
     return new Response('Multiplayer Durable Object non configuré.', {status: 501});
+  }
+  if (isWorkerRateLimited(getClientIp(request), 'ws', 45)) {
+    return new Response('Trop de tentatives de connexion. Patientez un instant.', {
+      status: 429,
+      headers: {'Retry-After': '30'},
+    });
   }
 
   const url = new URL(request.url);
@@ -668,17 +768,8 @@ async function handleWebSocketUpgrade(request: Request, env: WorkerEnv): Promise
 
   let roomCode = (url.searchParams.get('room') || '').toUpperCase().trim();
   if (!/^[A-Z0-9]{4}$/.test(roomCode)) {
-    // Allocate a free room code for room creation
+    // Allocate a random 4-char code (1,048,576 combinations) without waking an extra probe DO
     roomCode = generateRoomCode();
-    for (let attempt = 0; attempt < 5; attempt++) {
-      const candidate = generateRoomCode();
-      const probeStub = env.BINGO_ROOMS.get(env.BINGO_ROOMS.idFromName(candidate));
-      const probe = await probeStub.fetch('https://room/info');
-      if (probe.status === 404) {
-        roomCode = candidate;
-        break;
-      }
-    }
   }
 
   const stub = env.BINGO_ROOMS.get(env.BINGO_ROOMS.idFromName(roomCode));

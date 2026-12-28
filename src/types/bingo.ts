@@ -34,7 +34,9 @@ export interface CuratedPreset {
 }
 
 export type GridSize = 3 | 4 | 5;
-export type WinMode = 'line' | 'two_lines' | 'full_house';
+export type WinMode = 'line' | 'two_lines' | 'full_house' | 'stages';
+export type StageKey = 'line' | 'two_lines' | 'full_house';
+export type TeamId = 'emerald' | 'indigo' | 'amber' | 'rose';
 export type RoomStatus = 'lobby' | 'playing' | 'finished';
 
 export interface BingoCell {
@@ -56,6 +58,8 @@ export interface PublicPlayer {
   winRank?: number;
   nearBingo?: boolean;
   customCardSaved: boolean;
+  speedBonusCount?: number;
+  teamId?: TeamId;
 }
 
 export interface RoomReaction {
@@ -71,6 +75,17 @@ export interface WinnerRecord {
   playerId: string;
   playerName: string;
   rank: number;
+  wonAt: number;
+  winningLineIndices: number[];
+  stage?: StageKey;
+  teamId?: TeamId;
+}
+
+export interface StageWinnerRecord {
+  stage: StageKey;
+  playerId: string;
+  playerName: string;
+  teamId?: TeamId;
   wonAt: number;
   winningLineIndices: number[];
 }
@@ -93,6 +108,7 @@ export interface ClaimFeedback {
 }
 
 export type ClipDurationSec = 10 | 15 | 20 | 30;
+export type AutoDjPauseSec = 3 | 5 | 8;
 
 export interface RoomSettings {
   gridSize: GridSize;
@@ -104,6 +120,10 @@ export interface RoomSettings {
   ambientMode: boolean;
   clipDurationSec?: ClipDurationSec;
   autoRevealLastSec?: boolean;
+  autoDj?: boolean;
+  autoDjPauseSec?: AutoDjPauseSec;
+  soloMode?: boolean;
+  teamMode?: boolean;
 }
 
 export interface PublicRoomState {
@@ -122,6 +142,13 @@ export interface PublicRoomState {
   lastEvent: RoomEventBanner | null;
   audioPlaying: boolean;
   audioTimestamp: number;
+  audioPositionSec?: number;
+  serverNow?: number;
+  hostDisconnectedAt?: number | null;
+  fastestPlayerId?: string | null;
+  soloStartedAt?: number;
+  currentStage?: StageKey;
+  stageWinners?: Partial<Record<StageKey, StageWinnerRecord>>;
 }
 
 export interface SelfPlayerState {
@@ -135,6 +162,11 @@ export interface SelfPlayerState {
   customCardSaved: boolean;
   claimedLineCount?: number;
   claimedFullHouse?: boolean;
+  claimCooldownUntil?: number;
+  nextTrackPreviewId?: number | null;
+  nextTrackPreviewUrl?: string | null;
+  nextTrackCover?: string | null;
+  teamId?: TeamId;
 }
 
 export interface CustomPlaylist {
@@ -155,6 +187,14 @@ export interface GameHistoryEntry {
   playerCount: number;
 }
 
+export type PublicRoomStateDelta = Omit<PublicRoomState, 'drawnHistory'> & {
+  drawnHistory?: BingoTrack[];
+};
+
+export type SelfPlayerStateDelta = Omit<SelfPlayerState, 'card'> & {
+  card?: BingoCell[];
+};
+
 export type ServerMessage =
   | {
       type: 'room:joined';
@@ -164,9 +204,19 @@ export type ServerMessage =
       hostToken?: string;
     }
   | {
-      type: 'room:state';
+      type: 'room:host_promoted';
+      hostToken: string;
       room: PublicRoomState;
       self: SelfPlayerState;
+    }
+  | {
+      type: 'room:kicked';
+      reason: string;
+    }
+  | {
+      type: 'room:state';
+      room: PublicRoomStateDelta;
+      self: SelfPlayerStateDelta;
     }
   | {
       type: 'room:reaction';

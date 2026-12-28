@@ -1,5 +1,6 @@
 import {useCallback, useEffect, useRef, useState} from 'react';
 import type {
+  AutoDjPauseSec,
   BingoCell,
   BingoTrack,
   ClaimFeedback,
@@ -9,12 +10,19 @@ import type {
   RoomReaction,
   SelfPlayerState,
   ServerMessage,
+  TeamId,
   WinMode,
 } from '../types/bingo.ts';
+import {
+  ROOM_ALPHABET,
+  buildCustomCard,
+  processBingoClaim,
+  type EnginePlayer,
+  type EngineRoomCore,
+} from '../shared/roomEngine.ts';
 import {getWebSocketUrl} from '../utils/api.ts';
 import {
   computeNearBingo,
-  evaluateBingoCard,
   generateBingoCard,
   sanitizeAvatarEmoji,
   sanitizeReactionEmoji,
@@ -40,7 +48,22 @@ interface CreateRoomPayload {
   ambientMode: boolean;
   clipDurationSec?: ClipDurationSec;
   autoRevealLastSec?: boolean;
+  autoDj?: boolean;
+  autoDjPauseSec?: AutoDjPauseSec;
+  soloMode?: boolean;
+  teamMode?: boolean;
   hostCustomCells?: (BingoTrack | null)[];
+}
+
+interface SoloRoomPayload {
+  playerName: string;
+  avatarEmoji?: string;
+  playlistTitle: string;
+  tracks: BingoTrack[];
+  gridSize?: GridSize;
+  winMode?: WinMode;
+  clipDurationSec?: ClipDurationSec;
+  autoDjPauseSec?: AutoDjPauseSec;
 }
 
 interface SessionMemory {
@@ -62,46 +85,23 @@ interface LocalRoomRuntime {
   self: SelfPlayerState;
 }
 
-const LOCAL_ROOM_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-
 function createLocalCode(): string {
   let code = '';
   for (let i = 0; i < 4; i++) {
-    code += LOCAL_ROOM_ALPHABET[Math.floor(Math.random() * LOCAL_ROOM_ALPHABET.length)];
+    code += ROOM_ALPHABET[Math.floor(Math.random() * ROOM_ALPHABET.length)];
   }
   return code;
-}
-
-function buildCustomCardFromCells(
-  cells: (BingoTrack | null)[],
-  gridSize: GridSize
-): BingoCell[] | null {
-  const totalCells = gridSize * gridSize;
-  if (cells.length !== totalCells) return null;
-  const hasFreeCenter = gridSize === 5;
-  const centerIndex = Math.floor(totalCells / 2);
-  const seenIds = new Set<number>();
-  const built: BingoCell[] = [];
-
-  for (let i = 0; i < totalCells; i++) {
-    if (hasFreeCenter && i === centerIndex) {
-      built.push({index: i, isFree: true, track: null});
-      continue;
-    }
-    const track = cells[i];
-    if (!track || seenIds.has(track.id)) return null;
-    seenIds.add(track.id);
-    built.push({index: i, isFree: false, track});
-  }
-  return built;
 }
 
 function buildInitialMarked(card: BingoCell[]): number[] {
   return card.filter((c) => c.isFree).map((c) => c.index);
 }
 
-function createLocalRuntime(payload: CreateRoomPayload): LocalRoomRuntime {
-  const code = createLocalCode();
+function createLocalRuntime(
+  payload: CreateRoomPayload,
+  startImmediately = false
+): LocalRoomRuntime {
+  const code = payload.soloMode ? 'SOLO' : createLocalCode();
   const playerId = `local-${Date.now().toString(36)}`;
   const playerName = payload.playerName.trim().slice(0, 24) || 'Hôte';
   const avatarEmoji = sanitizeAvatarEmoji(payload.avatarEmoji, '🎧');
@@ -111,7 +111,7 @@ function createLocalRuntime(payload: CreateRoomPayload): LocalRoomRuntime {
   let card = generateBingoCard(payload.tracks, payload.gridSize);
   let customCardSaved = false;
   if (payload.hostCustomCells) {
-    const custom = buildCustomCardFromCells(payload.hostCustomCells, payload.gridSize);
+    const custom = buildCustomCard(payload.hostCustomCells, payload.gridSize);
     if (custom) {
       card = custom;
       customCardSaved = true;
@@ -119,6 +119,20 @@ function createLocalRuntime(payload: CreateRoomPayload): LocalRoomRuntime {
   }
 
   const markedIndices = buildInitialMarked(card);
+  const drawOrder = shuffleArray(payload.tracks);
+  let drawCursor = 0;
+  let currentTrack: BingoTrack | null = null;
+  const drawnTrackIds: number[] = [];
+  const drawnHistory: BingoTrack[] = [];
+
+  if (startImmediately && !payload.ambientMode && drawOrder.length > 0) {
+    const first = drawOrder[drawCursor++];
+    currentTrack = first;
+    drawnTrackIds.push(first.id);
+    drawnHistory.push(first);
+  }
+
+  const upcomingTrack = startImmediately ? (drawOrder[drawCursor] ?? null) : null;
 
   const self: SelfPlayerState = {
     id: playerId,
@@ -131,11 +145,16 @@ function createLocalRuntime(payload: CreateRoomPayload): LocalRoomRuntime {
     customCardSaved,
     claimedLineCount: 0,
     claimedFullHouse: false,
+    nextTrackPreviewId: upcomingTrack ? upcomingTrack.id : null,
+    nextTrackPreviewUrl: upcomingTrack ? upcomingTrack.preview : null,
+    nextTrackCover: upcomingTrack ? upcomingTrack.cover : null,
+    teamId: payload.teamMode ? 'emerald' : undefined,
   };
 
+  const now = Date.now();
   const room: PublicRoomState = {
     code,
-    status: 'lobby',
+    status: startImmediately ? 'playing' : 'lobby',
     playlistTitle,
     settings: {
       gridSize: payload.gridSize,
@@ -147,6 +166,10 @@ function createLocalRuntime(payload: CreateRoomPayload): LocalRoomRuntime {
       ambientMode: payload.ambientMode,
       clipDurationSec: payload.clipDurationSec ?? 30,
       autoRevealLastSec: payload.autoRevealLastSec !== false,
+      autoDj: payload.ambientMode ? false : payload.autoDj !== false,
+      autoDjPauseSec: payload.autoDjPauseSec ?? 5,
+      soloMode: Boolean(payload.soloMode),
+      teamMode: Boolean(payload.teamMode),
     },
     players: [
       {
@@ -161,28 +184,34 @@ function createLocalRuntime(payload: CreateRoomPayload): LocalRoomRuntime {
         hasWon: false,
         nearBingo: false,
         customCardSaved,
+        speedBonusCount: 0,
+        teamId: payload.teamMode ? 'emerald' : undefined,
       },
     ],
     totalPoolCount: payload.tracks.length,
-    drawnCount: 0,
-    currentTrack: null,
-    currentTrackRevealed: false,
-    audioPlaying: false,
-    audioTimestamp: 0,
-    drawnHistory: [],
+    drawnCount: drawnTrackIds.length,
+    currentTrack,
+    currentTrackRevealed: startImmediately ? !payload.blindMode : false,
+    audioPlaying: Boolean(startImmediately && currentTrack),
+    audioTimestamp: now,
+    audioPositionSec: 0,
+    drawnHistory,
     poolPreview: payload.tracks.slice(0, 60),
     winners: [],
     lastEvent: null,
+    soloStartedAt: payload.soloMode ? now : undefined,
+    currentStage: payload.winMode === 'stages' ? 'line' : undefined,
+    stageWinners: {},
   };
 
   return {
     code,
     playlistTitle,
     tracks: payload.tracks,
-    drawOrder: shuffleArray(payload.tracks),
-    drawCursor: 0,
-    drawnHistory: [],
-    drawnTrackIds: [],
+    drawOrder,
+    drawCursor,
+    drawnHistory,
+    drawnTrackIds,
     room,
     self,
   };
@@ -192,6 +221,7 @@ export function useBingoSocket() {
   const [connected, setConnected] = useState(false);
   const [room, setRoom] = useState<PublicRoomState | null>(null);
   const [self, setSelf] = useState<SelfPlayerState | null>(null);
+  const [clockOffsetMs, setClockOffsetMs] = useState(0);
   const [claimFeedback, setClaimFeedback] = useState<ClaimFeedback | null>(null);
   const [reactions, setReactions] = useState<RoomReaction[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -212,6 +242,9 @@ export function useBingoSocket() {
   const pendingCreateRef = useRef<CreateRoomPayload | null>(null);
   const pendingJoinRef = useRef<boolean>(false);
   const restoringFromStorageRef = useRef<boolean>(false);
+  const lastMessageAtRef = useRef<number>(Date.now());
+  const hiddenAtRef = useRef<number | null>(null);
+  const lastRecoverAtRef = useRef<number>(0);
 
   const clearHeartbeatTimers = useCallback(() => {
     if (heartbeatIntervalRef.current !== null) {
@@ -224,28 +257,36 @@ export function useBingoSocket() {
     }
   }, []);
 
-  const sendPingProbe = useCallback((socket: WebSocket | null, timeoutMs = 8000) => {
-    if (!socket || socket.readyState !== WebSocket.OPEN) return;
-    if (pongTimeoutRef.current !== null) {
-      clearTimeout(pongTimeoutRef.current);
-    }
-    try {
-      socket.send('{"type":"ping"}');
-    } catch {
-      return;
-    }
-    pongTimeoutRef.current = window.setTimeout(() => {
-      pongTimeoutRef.current = null;
-      // Socket stayed silent after ping (likely dropped during mobile sleep or Wi-Fi↔4G switch)
-      if (wsRef.current === socket && socket.readyState === WebSocket.OPEN) {
+  const sendPingProbe = useCallback(
+    (socket: WebSocket | null, timeoutMs = 8000, requestResync = false) => {
+      if (!socket || socket.readyState !== WebSocket.OPEN) return;
+      if (pongTimeoutRef.current !== null) {
+        clearTimeout(pongTimeoutRef.current);
+      }
+      try {
+        socket.send(requestResync ? '{"type":"room:resync"}' : '{"type":"ping"}');
+      } catch {
         try {
-          socket.close(4000, 'Heartbeat timeout');
+          socket.close(4000, 'Probe send failed');
         } catch {
           // Ignore close error
         }
+        return;
       }
-    }, timeoutMs);
-  }, []);
+      pongTimeoutRef.current = window.setTimeout(() => {
+        pongTimeoutRef.current = null;
+        // Socket stayed silent after ping/resync (dropped during mobile lock or Wi-Fi↔4G switch)
+        if (wsRef.current === socket && socket.readyState === WebSocket.OPEN) {
+          try {
+            socket.close(4000, 'Heartbeat timeout');
+          } catch {
+            // Ignore close error
+          }
+        }
+      }, timeoutMs);
+    },
+    []
+  );
 
   const pushReaction = useCallback((reaction: RoomReaction) => {
     setReactions((prev) => [...prev.slice(-7), reaction]);
@@ -371,15 +412,16 @@ export function useBingoSocket() {
           if (nextMsg) socket.send(nextMsg);
         }
 
-        // Keep mobile connections healthy & detect silent Wi-Fi ↔ 4G drops
+        // Keep mobile connections healthy via Cloudflare Hibernation auto-response (0 DO wakeup)
         heartbeatIntervalRef.current = window.setInterval(() => {
           if (document.visibilityState === 'visible') {
-            sendPingProbe(socket, 9000);
+            sendPingProbe(socket, 9000, false);
           }
-        }, 25_000);
+        }, 45_000);
       };
 
       socket.onmessage = (event) => {
+        lastMessageAtRef.current = Date.now();
         if (pongTimeoutRef.current !== null) {
           clearTimeout(pongTimeoutRef.current);
           pongTimeoutRef.current = null;
@@ -400,11 +442,14 @@ export function useBingoSocket() {
           pendingCreateRef.current = null;
           pendingJoinRef.current = false;
           restoringFromStorageRef.current = false;
+          if (typeof msg.room.serverNow === 'number') {
+            setClockOffsetMs(Date.now() - msg.room.serverNow);
+          }
           const nextSession: SessionMemory = {
             roomCode: msg.room.code,
             playerId: msg.self.id,
             playerToken: msg.playerToken ?? sessionRef.current?.playerToken,
-            hostToken: msg.hostToken ?? sessionRef.current?.hostToken,
+            hostToken: msg.hostToken ?? (msg.self.isHost ? sessionRef.current?.hostToken : undefined),
           };
           sessionRef.current = nextSession;
           wsRoomCodeRef.current = msg.room.code;
@@ -417,9 +462,87 @@ export function useBingoSocket() {
           setSelf(msg.self);
           setClaimFeedback(null);
           setError(null);
-        } else if (msg.type === 'room:state') {
-          setRoom(msg.room);
+        } else if (msg.type === 'room:host_promoted') {
+          if (typeof msg.room.serverNow === 'number') {
+            setClockOffsetMs(Date.now() - msg.room.serverNow);
+          }
+          if (sessionRef.current) {
+            const nextSession: SessionMemory = {
+              ...sessionRef.current,
+              hostToken: msg.hostToken,
+            };
+            sessionRef.current = nextSession;
+            saveActiveRoomSession({
+              mode: 'ws',
+              ...nextSession,
+              savedAt: Date.now(),
+            });
+          }
+          setRoom((prev) =>
+            msg.room.poolPreview.length === 0 && prev && prev.code === msg.room.code && prev.poolPreview.length > 0
+              ? {...msg.room, poolPreview: prev.poolPreview}
+              : msg.room
+          );
           setSelf(msg.self);
+        } else if (msg.type === 'room:kicked') {
+          clearActiveRoomSession();
+          clearHeartbeatTimers();
+          intentionalCloseRef.current = true;
+          sessionRef.current = null;
+          wsRoomCodeRef.current = undefined;
+          setRoom(null);
+          setSelf(null);
+          setClaimFeedback(null);
+          setReactions([]);
+          setConnected(false);
+          setConnecting(false);
+          setError(msg.reason || "Vous avez été retiré du salon par l'hôte.");
+          socket.close();
+        } else if (msg.type === 'room:state') {
+          if (typeof msg.room.serverNow === 'number') {
+            setClockOffsetMs(Date.now() - msg.room.serverNow);
+          }
+          if (sessionRef.current && !msg.self.isHost && sessionRef.current.hostToken) {
+            sessionRef.current = {...sessionRef.current, hostToken: undefined};
+            saveActiveRoomSession({
+              mode: 'ws',
+              ...sessionRef.current,
+              savedAt: Date.now(),
+            });
+          }
+          setRoom((prev) => {
+            const sameRoom = Boolean(prev && prev.code === msg.room.code);
+            const poolPreview =
+              msg.room.poolPreview.length === 0 && sameRoom && prev && prev.poolPreview.length > 0
+                ? prev.poolPreview
+                : msg.room.poolPreview;
+            const drawnHistory =
+              msg.room.drawnHistory !== undefined
+                ? msg.room.drawnHistory
+                : sameRoom && prev
+                  ? prev.drawnHistory
+                  : [];
+            return {
+              ...msg.room,
+              poolPreview,
+              drawnHistory,
+            };
+          });
+          setSelf((prev) => {
+            const card =
+              msg.self.card !== undefined
+                ? msg.self.card
+                : prev && prev.id === msg.self.id
+                  ? prev.card
+                  : [];
+            if (msg.self.card === undefined && card.length === 0 && socket.readyState === WebSocket.OPEN) {
+              socket.send(JSON.stringify({type: 'room:resync'}));
+            }
+            return {
+              ...msg.self,
+              card,
+            };
+          });
         } else if (msg.type === 'room:reaction') {
           pushReaction(msg.reaction);
         } else if (msg.type === 'claim:result') {
@@ -479,6 +602,21 @@ export function useBingoSocket() {
   useEffect(() => {
     const saved = loadActiveRoomSession();
     if (!saved) return;
+
+    // If the user explicitly opened an invite link for a different room, let JoinRoomView handle it
+    if (typeof window !== 'undefined') {
+      const urlRoom = new URLSearchParams(window.location.search)
+        .get('room')
+        ?.trim()
+        .toUpperCase();
+      if (urlRoom && /^[A-Z0-9]{4}$/.test(urlRoom)) {
+        const savedCode = saved.mode === 'ws' ? saved.roomCode : undefined;
+        if (savedCode !== urlRoom) {
+          return;
+        }
+      }
+    }
+
     if (saved.mode === 'local') {
       const rt = saved.runtime as LocalRoomRuntime;
       if (rt && rt.room && rt.self) {
@@ -501,9 +639,37 @@ export function useBingoSocket() {
     }
   }, [ensureSocket]);
 
-  // Instant mobile recovery after screen wake or Wi-Fi ↔ 4G switch
+  // Instant mobile recovery after screen unlock, tab wake, or Wi-Fi ↔ 4G/5G switch
+  const reconnectNow = useCallback(() => {
+    if (localRuntimeRef.current || !sessionRef.current) return;
+    if (reconnectTimerRef.current !== null) {
+      clearTimeout(reconnectTimerRef.current);
+      reconnectTimerRef.current = null;
+    }
+    reconnectAttemptsRef.current = 0;
+    const current = wsRef.current;
+    if (!current || current.readyState === WebSocket.CLOSED || current.readyState === WebSocket.CLOSING) {
+      ensureSocket(sessionRef.current.roomCode);
+      return;
+    }
+    if (current.readyState === WebSocket.CONNECTING) {
+      // If stuck connecting across sleep, force fresh socket
+      try {
+        intentionalCloseRef.current = true;
+        current.close();
+      } catch {
+        // Ignore
+      }
+      wsRef.current = null;
+      ensureSocket(sessionRef.current.roomCode);
+      return;
+    }
+    // Socket claims OPEN: immediately request a live state resync with an aggressive 1.8s timeout
+    sendPingProbe(current, 1800, true);
+  }, [ensureSocket, sendPingProbe]);
+
   useEffect(() => {
-    const recoverConnection = () => {
+    const recoverConnection = (forceFreshIfStale = false) => {
       if (localRuntimeRef.current || !sessionRef.current) return;
       const current = wsRef.current;
       if (!current || current.readyState === WebSocket.CLOSED || current.readyState === WebSocket.CLOSING) {
@@ -513,26 +679,77 @@ export function useBingoSocket() {
         }
         reconnectAttemptsRef.current = 0;
         ensureSocket(sessionRef.current.roomCode);
-      } else if (current.readyState === WebSocket.OPEN) {
-        // Fast probe to verify socket didn't silently freeze while backgrounded
-        sendPingProbe(current, 4500);
+        return;
+      }
+
+      const sleepDurationMs = hiddenAtRef.current ? Date.now() - hiddenAtRef.current : 0;
+      const silentMs = Date.now() - lastMessageAtRef.current;
+      hiddenAtRef.current = null;
+
+      if (current.readyState === WebSocket.CONNECTING && (forceFreshIfStale || sleepDurationMs >= 4000)) {
+        try {
+          intentionalCloseRef.current = true;
+          current.close();
+        } catch {
+          // Ignore
+        }
+        wsRef.current = null;
+        reconnectAttemptsRef.current = 0;
+        ensureSocket(sessionRef.current.roomCode);
+        return;
+      }
+
+      if (current.readyState === WebSocket.OPEN) {
+        const now = Date.now();
+        // Coalesce simultaneous visibilitychange + focus + pageshow events on mobile unlock
+        if (!forceFreshIfStale && now - lastRecoverAtRef.current < 2500) {
+          return;
+        }
+        if (forceFreshIfStale && now - lastRecoverAtRef.current < 1200) {
+          return;
+        }
+        lastRecoverAtRef.current = now;
+
+        // Only wake the DO with room:resync if user was actually asleep/silent; otherwise use free hibernated ping
+        const needsFullResync = forceFreshIfStale || sleepDurationMs >= 3000 || silentMs >= 15_000;
+        const fastTimeout = needsFullResync ? 1800 : 3500;
+        sendPingProbe(current, fastTimeout, needsFullResync);
       }
     };
 
     const handleVisibility = () => {
-      if (document.visibilityState === 'visible') {
-        recoverConnection();
+      if (document.visibilityState === 'hidden') {
+        hiddenAtRef.current = Date.now();
+      } else if (document.visibilityState === 'visible') {
+        recoverConnection(true);
       }
     };
 
-    window.addEventListener('online', recoverConnection);
-    window.addEventListener('pageshow', recoverConnection);
+    const handleFocus = () => recoverConnection(false);
+    const handleOnline = () => recoverConnection(true);
+    const handlePageShow = () => recoverConnection(true);
+
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('pageshow', handlePageShow);
+    window.addEventListener('focus', handleFocus);
     document.addEventListener('visibilitychange', handleVisibility);
 
+    const navConn = (
+      navigator as Navigator & {
+        connection?: {
+          addEventListener?: (type: string, cb: () => void) => void;
+          removeEventListener?: (type: string, cb: () => void) => void;
+        };
+      }
+    ).connection;
+    navConn?.addEventListener?.('change', handleOnline);
+
     return () => {
-      window.removeEventListener('online', recoverConnection);
-      window.removeEventListener('pageshow', recoverConnection);
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('pageshow', handlePageShow);
+      window.removeEventListener('focus', handleFocus);
       document.removeEventListener('visibilitychange', handleVisibility);
+      navConn?.removeEventListener?.('change', handleOnline);
     };
   }, [ensureSocket, sendPingProbe]);
 
@@ -592,6 +809,53 @@ export function useBingoSocket() {
     [sendAction]
   );
 
+  const createSoloRoom = useCallback(
+    (payload: SoloRoomPayload) => {
+      clearFallbackTimer();
+      clearHeartbeatTimers();
+      setError(null);
+      setClaimFeedback(null);
+      sessionRef.current = null;
+      wsRoomCodeRef.current = undefined;
+      pendingCreateRef.current = null;
+      pendingJoinRef.current = false;
+      if (wsRef.current) {
+        intentionalCloseRef.current = true;
+        wsRef.current.close();
+        wsRef.current = null;
+      }
+      const runtime = createLocalRuntime(
+        {
+          playerName: payload.playerName || 'Solo',
+          avatarEmoji: payload.avatarEmoji,
+          playlistTitle: payload.playlistTitle,
+          tracks: payload.tracks,
+          gridSize: payload.gridSize ?? 4,
+          winMode: payload.winMode ?? 'line',
+          blindMode: false,
+          playerAudio: false,
+          hostPlays: true,
+          customCardMode: false,
+          ambientMode: false,
+          clipDurationSec: payload.clipDurationSec ?? 30,
+          autoRevealLastSec: true,
+          autoDj: true,
+          autoDjPauseSec: payload.autoDjPauseSec ?? 5,
+          soloMode: true,
+        },
+        true
+      );
+      localRuntimeRef.current = runtime;
+      saveActiveRoomSession({mode: 'local', runtime, savedAt: Date.now()});
+      setConnected(true);
+      setConnecting(false);
+      setClockOffsetMs(0);
+      setRoom(runtime.room);
+      setSelf(runtime.self);
+    },
+    [clearFallbackTimer, clearHeartbeatTimers]
+  );
+
   const joinRoom = useCallback(
     (roomCode: string, playerName: string, avatarEmoji?: string) => {
       const cleanCode = roomCode.toUpperCase().trim();
@@ -620,7 +884,7 @@ export function useBingoSocket() {
       setError(null);
       const rt = localRuntimeRef.current;
       if (rt) {
-        const built = buildCustomCardFromCells(cells, rt.room.settings.gridSize);
+        const built = buildCustomCard(cells, rt.room.settings.gridSize);
         if (!built) {
           setError('Toutes les cases de votre grille doivent contenir des titres différents.');
           return;
@@ -667,12 +931,20 @@ export function useBingoSocket() {
         audioPlaying = true;
       }
 
+      const upcoming = rt.drawOrder[rt.drawCursor] ?? null;
+      rt.self = {
+        ...rt.self,
+        nextTrackPreviewId: upcoming ? upcoming.id : null,
+        nextTrackPreviewUrl: upcoming ? upcoming.preview : null,
+        nextTrackCover: upcoming ? upcoming.cover : null,
+      };
       rt.room = {
         ...rt.room,
         status: 'playing',
         currentTrack,
         currentTrackRevealed,
         audioPlaying,
+        audioPositionSec: 0,
         audioTimestamp: Date.now(),
         drawnCount: rt.drawnTrackIds.length,
         drawnHistory: rt.drawnHistory,
@@ -704,11 +976,19 @@ export function useBingoSocket() {
       const nextTrack = rt.drawOrder[rt.drawCursor++];
       rt.drawnTrackIds.push(nextTrack.id);
       rt.drawnHistory = [nextTrack, ...rt.drawnHistory];
+      const upcoming = rt.drawOrder[rt.drawCursor] ?? null;
+      rt.self = {
+        ...rt.self,
+        nextTrackPreviewId: upcoming ? upcoming.id : null,
+        nextTrackPreviewUrl: upcoming ? upcoming.preview : null,
+        nextTrackCover: upcoming ? upcoming.cover : null,
+      };
       rt.room = {
         ...rt.room,
         currentTrack: nextTrack,
         currentTrackRevealed: !rt.room.settings.blindMode,
         audioPlaying: true,
+        audioPositionSec: 0,
         audioTimestamp: Date.now(),
         drawnCount: rt.drawnTrackIds.length,
         drawnHistory: rt.drawnHistory,
@@ -733,14 +1013,24 @@ export function useBingoSocket() {
   );
 
   const syncAudio = useCallback(
-    (playing: boolean) => {
+    (playing: boolean, positionSec?: number) => {
       const rt = localRuntimeRef.current;
       if (rt) {
-        rt.room = {...rt.room, audioPlaying: playing, audioTimestamp: Date.now()};
+        rt.room = {
+          ...rt.room,
+          audioPlaying: playing,
+          audioPositionSec:
+            typeof positionSec === 'number' ? positionSec : (rt.room.audioPositionSec ?? 0),
+          audioTimestamp: Date.now(),
+        };
         commitLocalState(rt);
         return;
       }
-      sendAction({type: 'game:audio_sync', playing});
+      sendAction({
+        type: 'game:audio_sync',
+        playing,
+        ...(typeof positionSec === 'number' ? {positionSec} : {}),
+      });
     },
     [commitLocalState, sendAction]
   );
@@ -768,7 +1058,8 @@ export function useBingoSocket() {
                     nextMarked,
                     rt.room.settings.gridSize,
                     rt.room.settings.winMode,
-                    p.hasWon
+                    p.hasWon,
+                    rt.room.currentStage
                   ),
                 }
               : p
@@ -817,115 +1108,78 @@ export function useBingoSocket() {
   const claimBingo = useCallback(() => {
     const rt = localRuntimeRef.current;
     if (rt) {
-      const result = evaluateBingoCard(
-        rt.self.card,
-        rt.self.markedIndices,
-        rt.drawnTrackIds,
-        rt.room.settings.gridSize,
-        rt.room.settings.winMode,
-        Boolean(rt.room.settings.ambientMode)
-      );
-
-      const prevClaimedLines = rt.self.claimedLineCount ?? 0;
-      const prevFullHouse = Boolean(rt.self.claimedFullHouse);
-      const alreadyWon = rt.room.players.some((p) => p.id === rt.self.id && p.hasWon);
-
-      if (alreadyWon && prevFullHouse) {
-        setClaimFeedback({
-          id: `local-fb-${Date.now()}`,
-          valid: true,
-          message: 'Carton plein déjà validé !',
-          detail: 'Toute votre grille est déjà validée pour cette manche.',
-          timestamp: Date.now(),
-        });
-        return;
-      }
-
-      const hasNewFullHouse = result.isFullHouse && !prevFullHouse;
-      const hasNewLines = result.validLineCount > prevClaimedLines;
-      const isValidClaim = alreadyWon
-        ? hasNewFullHouse || hasNewLines
-        : result.valid;
-
-      if (!isValidClaim) {
-        const detail =
-          result.falseMarksCount > 0
-            ? `${result.falseMarksCount} case${result.falseMarksCount > 1 ? 's cochées n’ont' : ' cochée n’a'} pas encore été jouée${result.falseMarksCount > 1 ? 's' : ''}.`
-            : alreadyWon
-              ? `Vous avez déjà validé ${prevClaimedLines} ligne${prevClaimedLines > 1 ? 's' : ''}. Complétez une nouvelle ligne, colonne ou diagonale pour recrier Bingo !`
-              : 'Aucune ligne gagnante complète pour le moment.';
-        setClaimFeedback({
-          id: `local-fb-${Date.now()}`,
-          valid: false,
-          message: alreadyWon ? 'Pas encore de nouvelle ligne !' : 'Pas encore de Bingo !',
-          detail,
-          timestamp: Date.now(),
-        });
-        return;
-      }
-
-      const winningTracks = result.winningLineIndices
-        .map((idx) => rt.self.card[idx]?.track)
-        .filter((t): t is BingoTrack => Boolean(t))
-        .map((t) => ({title: t.titleShort, artist: t.artist}));
-
-      const nextClaimedLines = Math.max(prevClaimedLines, result.validLineCount);
-      const nextFullHouse = prevFullHouse || result.isFullHouse;
-      const lineLabel = `${result.validLineCount} ligne${result.validLineCount > 1 ? 's' : ''}`;
-      const headline = result.isFullHouse
-        ? 'CARTON PLEIN !'
-        : alreadyWon
-          ? result.validLineCount === 2
-            ? 'DOUBLE BINGO !'
-            : result.validLineCount === 3
-              ? 'TRIPLE BINGO !'
-              : `NOUVEAU BINGO (${lineLabel}) !`
-          : 'BINGO !';
-
-      rt.self = {
-        ...rt.self,
-        winningLineIndices: result.winningLineIndices,
-        claimedLineCount: nextClaimedLines,
-        claimedFullHouse: nextFullHouse,
+      const publicSelf = rt.room.players.find((p) => p.id === rt.self.id);
+      const enginePlayer: EnginePlayer = {
+        id: rt.self.id,
+        token: '',
+        name: rt.self.name,
+        avatarEmoji: rt.self.avatarEmoji || '🎧',
+        isHost: rt.self.isHost,
+        connected: true,
+        avatarColor: publicSelf?.avatarColor ?? '#10B981',
+        card: rt.self.card,
+        markedIndices: [...rt.self.markedIndices],
+        winningLineIndices: [...rt.self.winningLineIndices],
+        hasWon: Boolean(publicSelf?.hasWon),
+        winRank: publicSelf?.winRank,
+        claimedLineCount: rt.self.claimedLineCount ?? 0,
+        claimedFullHouse: Boolean(rt.self.claimedFullHouse),
+        customCardSaved: rt.self.customCardSaved,
+        speedBonusCount: publicSelf?.speedBonusCount ?? 0,
+        claimCooldownUntil: rt.self.claimCooldownUntil,
+        teamId: rt.self.teamId,
       };
-      rt.room = {
-        ...rt.room,
-        winners: [
-          {
-            playerId: rt.self.id,
-            playerName: rt.self.name,
-            rank: 1,
-            wonAt: Date.now(),
-            winningLineIndices: result.winningLineIndices,
-          },
-        ],
-        players: rt.room.players.map((p) =>
-          p.id === rt.self.id ? {...p, hasWon: true, winRank: 1} : p
-        ),
-        lastEvent: {
-          id: `local-bingo-${Date.now()}`,
-          type: 'bingo',
-          message: result.isFullHouse
-            ? `CARTON PLEIN validé pour ${rt.self.name} !`
-            : alreadyWon
-              ? `NOUVEAU BINGO pour ${rt.self.name} (${lineLabel}) !`
-              : `BINGO validé pour ${rt.self.name} !`,
-          timestamp: Date.now(),
-        },
+      const engineRoom: EngineRoomCore = {
+        code: rt.room.code,
+        hostId: rt.self.id,
+        hostToken: '',
+        playlistTitle: rt.room.playlistTitle,
+        settings: rt.room.settings,
+        status: rt.room.status,
+        pool: rt.tracks,
+        drawOrder: rt.drawOrder.map((t) => t.id),
+        drawnTrackIds: rt.drawnTrackIds,
+        currentTrackRevealed: rt.room.currentTrackRevealed,
+        audioPlaying: rt.room.audioPlaying,
+        audioTimestamp: rt.room.audioTimestamp,
+        audioPositionSec: rt.room.audioPositionSec,
+        currentStage: rt.room.currentStage,
+        stageWinners: {...(rt.room.stageWinners ?? {})},
+        winners: [...rt.room.winners],
+        lastEvent: rt.room.lastEvent,
+        updatedAt: Date.now(),
       };
-      commitLocalState(rt);
-      setClaimFeedback({
-        id: `local-fb-${Date.now()}`,
-        valid: true,
-        message: headline,
-        detail: result.isFullHouse
-          ? 'Incroyable ! Toute votre grille est complète.'
-          : alreadyWon
-            ? `Nouvelle combinaison validée (${lineLabel}) !`
-            : 'Félicitations, votre combinaison est validée !',
-        winningTracks,
-        timestamp: Date.now(),
-      });
+
+      const outcome = processBingoClaim(engineRoom, enginePlayer);
+      if (outcome.shouldBroadcast) {
+        rt.self = {
+          ...rt.self,
+          winningLineIndices: enginePlayer.winningLineIndices,
+          claimedLineCount: enginePlayer.claimedLineCount,
+          claimedFullHouse: enginePlayer.claimedFullHouse,
+          claimCooldownUntil: enginePlayer.claimCooldownUntil,
+        };
+        rt.room = {
+          ...rt.room,
+          status: engineRoom.status,
+          audioPlaying: engineRoom.audioPlaying,
+          currentStage: engineRoom.currentStage,
+          stageWinners: engineRoom.stageWinners,
+          winners: engineRoom.winners,
+          lastEvent: engineRoom.lastEvent,
+          players: rt.room.players.map((p) =>
+            p.id === rt.self.id
+              ? {
+                  ...p,
+                  hasWon: enginePlayer.hasWon,
+                  winRank: enginePlayer.winRank,
+                }
+              : p
+          ),
+        };
+        commitLocalState(rt);
+      }
+      setClaimFeedback(outcome.feedback);
       return;
     }
     sendAction({type: 'game:claim_bingo'});
@@ -943,6 +1197,18 @@ export function useBingoSocket() {
       rt.drawCursor = 0;
       rt.drawnHistory = [];
       rt.drawnTrackIds = [];
+
+      let currentTrack: BingoTrack | null = null;
+      let audioPlaying = false;
+      if (!rt.room.settings.ambientMode && rt.drawOrder.length > 0) {
+        const first = rt.drawOrder[rt.drawCursor++];
+        currentTrack = first;
+        rt.drawnTrackIds.push(first.id);
+        rt.drawnHistory = [first];
+        audioPlaying = true;
+      }
+      const upcoming = rt.drawOrder[rt.drawCursor] ?? null;
+
       rt.self = {
         ...rt.self,
         card: nextCard,
@@ -950,21 +1216,31 @@ export function useBingoSocket() {
         winningLineIndices: [],
         claimedLineCount: 0,
         claimedFullHouse: false,
+        claimCooldownUntil: undefined,
+        nextTrackPreviewId: upcoming ? upcoming.id : null,
+        nextTrackPreviewUrl: upcoming ? upcoming.preview : null,
+        nextTrackCover: upcoming ? upcoming.cover : null,
       };
       rt.room = {
         ...rt.room,
         status: 'playing',
-        drawnCount: 0,
-        currentTrack: null,
-        currentTrackRevealed: false,
-        audioPlaying: false,
-        drawnHistory: [],
+        drawnCount: rt.drawnTrackIds.length,
+        currentTrack,
+        currentTrackRevealed: !rt.room.settings.blindMode,
+        audioPlaying,
+        audioPositionSec: 0,
+        audioTimestamp: Date.now(),
+        drawnHistory: rt.drawnHistory,
         winners: [],
+        currentStage: rt.room.settings.winMode === 'stages' ? 'line' : undefined,
+        stageWinners: {},
+        soloStartedAt: rt.room.settings.soloMode ? Date.now() : rt.room.soloStartedAt,
         players: rt.room.players.map((p) => ({
           ...p,
           markedCount: marked.length,
           hasWon: false,
           winRank: undefined,
+          speedBonusCount: 0,
         })),
         lastEvent: {
           id: `local-reset-${Date.now()}`,
@@ -998,6 +1274,46 @@ export function useBingoSocket() {
     }
     sendAction({type: 'game:finish'});
   }, [commitLocalState, sendAction]);
+
+  const transferHost = useCallback(
+    (targetPlayerId: string) => {
+      if (localRuntimeRef.current) return;
+      sendAction({type: 'room:transfer_host', targetPlayerId});
+    },
+    [sendAction]
+  );
+
+  const claimHost = useCallback(() => {
+    if (localRuntimeRef.current) return;
+    sendAction({type: 'room:claim_host'});
+  }, [sendAction]);
+
+  const kickPlayer = useCallback(
+    (targetPlayerId: string) => {
+      if (localRuntimeRef.current) return;
+      sendAction({type: 'room:kick_player', targetPlayerId});
+    },
+    [sendAction]
+  );
+
+  const setTeam = useCallback(
+    (teamId: TeamId) => {
+      const rt = localRuntimeRef.current;
+      if (rt) {
+        rt.self = {...rt.self, teamId};
+        rt.room = {
+          ...rt.room,
+          players: rt.room.players.map((p) =>
+            p.id === rt.self.id ? {...p, teamId} : p
+          ),
+        };
+        commitLocalState(rt);
+        return;
+      }
+      sendAction({type: 'room:set_team', teamId});
+    },
+    [commitLocalState, sendAction]
+  );
 
   const leaveRoom = useCallback(() => {
     clearFallbackTimer();
@@ -1034,6 +1350,7 @@ export function useBingoSocket() {
   return {
     connected,
     connecting,
+    clockOffsetMs,
     room,
     self,
     claimFeedback,
@@ -1043,6 +1360,7 @@ export function useBingoSocket() {
     error,
     clearError,
     createRoom,
+    createSoloRoom,
     joinRoom,
     setCustomCard,
     startGame,
@@ -1051,6 +1369,11 @@ export function useBingoSocket() {
     syncAudio,
     toggleMarkCell,
     claimBingo,
+    transferHost,
+    claimHost,
+    kickPlayer,
+    setTeam,
+    reconnectNow,
     resetRound,
     finishGame,
     leaveRoom,

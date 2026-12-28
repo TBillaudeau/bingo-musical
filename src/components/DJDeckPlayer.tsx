@@ -12,9 +12,10 @@ import {
   VolumeX,
 } from 'lucide-react';
 import {useAudioPreview} from '../context/AudioPreviewContext.tsx';
+import {useI18n} from '../context/I18nContext.tsx';
 import {useWakeLock} from '../hooks/useWakeLock.ts';
-import type {BingoTrack, ClipDurationSec} from '../types/bingo.ts';
-import {apiUrl} from '../utils/api.ts';
+import type {AutoDjPauseSec, BingoTrack, ClipDurationSec} from '../types/bingo.ts';
+import {apiUrl, getFreshPreviewUrl, isDeezerPreviewExpiringSoon} from '../utils/api.ts';
 import {playDrawSound} from '../utils/soundFx.ts';
 
 export interface DJPlaybackSnapshot {
@@ -32,17 +33,26 @@ interface DJDeckPlayerProps {
   revealed: boolean;
   playerAudioEnabled: boolean;
   remotePlaying: boolean;
+  audioTimestamp?: number;
+  audioPositionSec?: number;
+  clockOffsetMs?: number;
   drawnCount: number;
   totalPoolCount: number;
   clipDurationSec?: ClipDurationSec;
   autoRevealLastSec?: boolean;
+  autoDjDefault?: boolean;
+  autoDjPauseSec?: AutoDjPauseSec;
+  nextTrackPreviewId?: number | null;
+  nextTrackPreviewUrl?: string | null;
+  nextTrackCover?: string | null;
   onDrawNext: () => void;
   onToggleReveal: (revealed: boolean) => void;
-  onSyncAudio: (playing: boolean) => void;
+  onSyncAudio: (playing: boolean, positionSec?: number) => void;
   onPlaybackStateChange?: (snapshot: DJPlaybackSnapshot) => void;
 }
 
 const CLIP_DURATIONS: ClipDurationSec[] = [10, 15, 20, 30];
+const AUTO_DJ_PAUSES: AutoDjPauseSec[] = [3, 5, 8];
 
 export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
   currentTrack,
@@ -52,19 +62,31 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
   revealed,
   playerAudioEnabled,
   remotePlaying,
+  audioTimestamp = 0,
+  audioPositionSec = 0,
+  clockOffsetMs = 0,
   drawnCount,
   totalPoolCount,
   clipDurationSec = 30,
   autoRevealLastSec = true,
+  autoDjDefault = true,
+  autoDjPauseSec = 5,
+  nextTrackPreviewId = null,
+  nextTrackPreviewUrl = null,
+  nextTrackCover = null,
   onDrawNext,
   onToggleReveal,
   onSyncAudio,
   onPlaybackStateChange,
 }) => {
   const {stopPreview} = useAudioPreview();
+  const {tr} = useI18n();
   const audioRef = useRef<HTMLAudioElement | null>(null);
+  const preloadAudioRef = useRef<HTMLAudioElement | null>(null);
   const playAttemptIdRef = useRef(0);
   const usingProxyRef = useRef(false);
+  const loadedAtRef = useRef<number>(Date.now());
+  const pendingSeekSecRef = useRef<number | null>(null);
   const autoNextIntervalRef = useRef<number | null>(null);
   const fadeRafRef = useRef<number | null>(null);
   const clipEndedForTrackRef = useRef(false);
@@ -83,7 +105,8 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
   const [autoplayBlocked, setAutoplayBlocked] = useState(false);
   const [audioError, setAudioError] = useState(false);
   const [coverFailed, setCoverFailed] = useState(false);
-  const [autoNext, setAutoNext] = useState(true);
+  const [autoNext, setAutoNext] = useState(autoDjDefault);
+  const [pauseSec, setPauseSec] = useState<AutoDjPauseSec>(autoDjPauseSec);
   const [countdownSec, setCountdownSec] = useState<number | null>(null);
   const [localListenEnabled, setLocalListenEnabled] = useState(isHost || playerAudioEnabled);
 
@@ -146,6 +169,14 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
     setActiveClipDuration(clipDurationSec);
   }, [clipDurationSec]);
 
+  useEffect(() => {
+    setAutoNext(autoDjDefault);
+  }, [autoDjDefault]);
+
+  useEffect(() => {
+    setPauseSec(autoDjPauseSec);
+  }, [autoDjPauseSec]);
+
   useEffect(() => () => cancelFade(), [cancelFade]);
 
   const cancelAutoNext = useCallback(() => {
@@ -157,7 +188,7 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
   }, []);
 
   const scheduleAutoNext = useCallback(
-    (seconds = 3) => {
+    (seconds = 5) => {
       cancelAutoNext();
       let remaining = Math.max(1, Math.round(seconds));
       setCountdownSec(remaining);
@@ -184,11 +215,12 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
     }
   }, [isHost]);
 
+  // Cancel Auto-DJ countdown if disabled, game finished, or paused by a Bingo claim
   useEffect(() => {
-    if (!autoNext || isFinished) {
+    if (!autoNext || isFinished || !remotePlaying) {
       cancelAutoNext();
     }
-  }, [autoNext, isFinished, cancelAutoNext]);
+  }, [autoNext, isFinished, remotePlaying, cancelAutoNext]);
 
   useEffect(() => () => cancelAutoNext(), [cancelAutoNext]);
 
@@ -207,16 +239,55 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
     });
   }, [isPlaying, currentTime, effectiveDuration, countdownSec, onPlaybackStateChange]);
 
-  const loadTrackSource = (track: BingoTrack, useProxy: boolean, shouldPlay: boolean) => {
+  // Silently preload the N+1 track audio & cover for zero-latency transitions (direct Deezer CDN first to save Worker quota)
+  useEffect(() => {
+    const preloadEl = preloadAudioRef.current;
+    if (preloadEl && canPlayHere && nextTrackPreviewId && nextTrackPreviewId > 0) {
+      const nextUrl = getFreshPreviewUrl(
+        nextTrackPreviewId,
+        nextTrackPreviewUrl ?? undefined,
+        loadedAtRef.current
+      );
+      if (preloadEl.getAttribute('data-preload-id') !== String(nextTrackPreviewId)) {
+        preloadEl.setAttribute('data-preload-id', String(nextTrackPreviewId));
+        preloadEl.src = nextUrl;
+        preloadEl.load();
+      }
+    }
+  }, [nextTrackPreviewId, nextTrackPreviewUrl, canPlayHere]);
+
+  useEffect(() => {
+    if (!nextTrackCover) return;
+    const img = new Image();
+    img.referrerPolicy = 'no-referrer';
+    img.src = nextTrackCover;
+  }, [nextTrackCover]);
+
+  const computeSyncedTargetSec = useCallback(() => {
+    const base = Number.isFinite(audioPositionSec) ? Math.max(0, audioPositionSec) : 0;
+    if (!remotePlaying || !audioTimestamp) return base;
+    const estimatedServerNow = Date.now() - clockOffsetMs;
+    const elapsed = Math.max(0, (estimatedServerNow - audioTimestamp) / 1000);
+    return base + elapsed;
+  }, [audioPositionSec, remotePlaying, audioTimestamp, clockOffsetMs]);
+
+  const loadTrackSource = (
+    track: BingoTrack,
+    useProxy: boolean,
+    shouldPlay: boolean,
+    startOffsetSec = 0
+  ) => {
     const audio = audioRef.current;
     if (!audio) return;
 
-    const shouldUseProxy = useProxy || !track.preview;
+    const expiringSoon = isDeezerPreviewExpiringSoon(track.preview, loadedAtRef.current);
+    const shouldUseProxy = useProxy || !track.preview || expiringSoon;
     const src = shouldUseProxy
       ? apiUrl(`/api/deezer/preview/${track.id}`)
       : track.preview;
     const attemptId = ++playAttemptIdRef.current;
     usingProxyRef.current = shouldUseProxy;
+    pendingSeekSecRef.current = startOffsetSec > 0.35 ? startOffsetSec : null;
     setAudioError(false);
 
     audio.pause();
@@ -230,6 +301,19 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
         playPromise
           .then(() => {
             if (playAttemptIdRef.current !== attemptId) return;
+            if (pendingSeekSecRef.current !== null && audio.readyState >= 1) {
+              const target = Math.min(
+                pendingSeekSecRef.current,
+                Math.max(0, (audio.duration || 30) - 0.5)
+              );
+              pendingSeekSecRef.current = null;
+              try {
+                audio.currentTime = target;
+                setCurrentTime(target);
+              } catch {
+                // Will retry on loadedmetadata
+              }
+            }
             setIsPlaying(true);
             setAutoplayBlocked(false);
             setAudioError(false);
@@ -243,7 +327,7 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
               return;
             }
             if (!usingProxyRef.current && track.id > 0) {
-              loadTrackSource(track, true, true);
+              loadTrackSource(track, true, true, startOffsetSec);
               return;
             }
             setIsPlaying(false);
@@ -273,11 +357,22 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
 
     if (isHost) {
       playDrawSound();
+      loadTrackSource(currentTrack, false, canPlayHere && remotePlaying, 0);
+      return;
     }
 
-    loadTrackSource(currentTrack, false, canPlayHere && remotePlaying);
+    const syncedTarget = computeSyncedTargetSec();
+    const shouldPlaySynced =
+      canPlayHere && remotePlaying && syncedTarget < activeClipDuration - 0.5;
+    loadTrackSource(
+      currentTrack,
+      false,
+      shouldPlaySynced,
+      shouldPlaySynced ? syncedTarget : 0
+    );
   }, [currentTrack?.id]);
 
+  // Multi-device audio sync for non-host players (play/pause + exact second drift correction)
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !currentTrack || isHost) return;
@@ -286,24 +381,76 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
       setIsPlaying(false);
       return;
     }
-    if (remotePlaying && audio.paused) {
-      if (audio.error || audio.readyState === 0) {
-        loadTrackSource(currentTrack, true, true);
+
+    const targetSec = computeSyncedTargetSec();
+
+    if (remotePlaying) {
+      if (targetSec >= activeClipDuration - 0.5) {
+        if (!audio.paused) audio.pause();
+        setIsPlaying(false);
         return;
       }
-      stopPreview();
-      audio
-        .play()
-        .then(() => {
-          setIsPlaying(true);
-          setAutoplayBlocked(false);
-        })
-        .catch(() => setAutoplayBlocked(true));
-    } else if (!remotePlaying && !audio.paused) {
+      if (audio.error || audio.readyState === 0) {
+        loadTrackSource(currentTrack, true, true, targetSec);
+        return;
+      }
+      if (audio.readyState >= 1 && Math.abs(audio.currentTime - targetSec) > 1.35) {
+        try {
+          audio.currentTime = Math.min(targetSec, Math.max(0, (audio.duration || 30) - 0.5));
+          setCurrentTime(audio.currentTime);
+        } catch {
+          pendingSeekSecRef.current = targetSec;
+        }
+      }
+      if (audio.paused) {
+        stopPreview();
+        audio
+          .play()
+          .then(() => {
+            setIsPlaying(true);
+            setAutoplayBlocked(false);
+          })
+          .catch(() => setAutoplayBlocked(true));
+      }
+    } else {
+      if (!audio.paused) {
+        audio.pause();
+        setIsPlaying(false);
+      }
+      if (
+        audio.readyState >= 1 &&
+        Number.isFinite(audioPositionSec) &&
+        Math.abs(audio.currentTime - audioPositionSec) > 1.2
+      ) {
+        try {
+          audio.currentTime = Math.min(audioPositionSec, Math.max(0, (audio.duration || 30) - 0.5));
+          setCurrentTime(audio.currentTime);
+        } catch {
+          // Ignore seek errors
+        }
+      }
+    }
+  }, [
+    remotePlaying,
+    audioTimestamp,
+    audioPositionSec,
+    canPlayHere,
+    isHost,
+    currentTrack?.id,
+    activeClipDuration,
+    computeSyncedTargetSec,
+    stopPreview,
+  ]);
+
+  // Pause host local audio when room pauses remotely (e.g. a player validates Bingo!)
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio || !isHost || remotePlaying) return;
+    if (!audio.paused) {
       audio.pause();
       setIsPlaying(false);
     }
-  }, [remotePlaying, canPlayHere, isHost, currentTrack?.id, stopPreview]);
+  }, [remotePlaying, isHost]);
 
   useEffect(() => {
     cancelFade();
@@ -319,25 +466,41 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
 
     if (!audio.paused && !audio.ended) {
       playAttemptIdRef.current += 1;
+      const pausedAt = audio.currentTime || 0;
       audio.pause();
       setIsPlaying(false);
-      if (isHost) onSyncAudio(false);
+      if (isHost) onSyncAudio(false, pausedAt);
       return;
     }
 
     stopPreview();
     setAudioError(false);
 
-    // Reload from fresh proxy if previous load errored or never initialized
-    if (audio.error || audio.readyState === 0 || !audio.src) {
-      loadTrackSource(currentTrack, true, true);
-      if (isHost) onSyncAudio(true);
+    // Reload from fresh proxy if previous load errored, never initialized, or direct URL expired
+    if (
+      audio.error ||
+      audio.readyState === 0 ||
+      !audio.src ||
+      (!usingProxyRef.current && isDeezerPreviewExpiringSoon(currentTrack.preview, loadedAtRef.current))
+    ) {
+      const startAt = !isHost ? computeSyncedTargetSec() : audio.currentTime || 0;
+      loadTrackSource(currentTrack, true, true, startAt);
+      if (isHost) onSyncAudio(true, startAt);
       return;
     }
 
     if (audio.ended) {
       try {
         audio.currentTime = 0;
+      } catch {
+        // Ignore
+      }
+    }
+
+    const playAt = !isHost && remotePlaying ? computeSyncedTargetSec() : audio.currentTime || 0;
+    if (!isHost && remotePlaying && Math.abs(audio.currentTime - playAt) > 1.2) {
+      try {
+        audio.currentTime = Math.min(playAt, Math.max(0, (audio.duration || 30) - 0.5));
       } catch {
         // Ignore
       }
@@ -350,14 +513,14 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
         if (playAttemptIdRef.current !== attemptId) return;
         setIsPlaying(true);
         setAutoplayBlocked(false);
-        if (isHost) onSyncAudio(true);
+        if (isHost) onSyncAudio(true, audio.currentTime || 0);
       })
       .catch((err) => {
         if (playAttemptIdRef.current !== attemptId) return;
         if (err instanceof DOMException && err.name === 'AbortError') return;
         if (!usingProxyRef.current && currentTrack.id > 0) {
-          loadTrackSource(currentTrack, true, true);
-          if (isHost) onSyncAudio(true);
+          loadTrackSource(currentTrack, true, true, playAt);
+          if (isHost) onSyncAudio(true, playAt);
           return;
         }
         setAutoplayBlocked(true);
@@ -369,9 +532,14 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
     if (!audio || !currentTrack) return;
     cancelAutoNext();
     stopPreview();
-    if (audio.error || audio.readyState === 0 || !audio.src) {
-      loadTrackSource(currentTrack, true, true);
-      if (isHost) onSyncAudio(true);
+    if (
+      audio.error ||
+      audio.readyState === 0 ||
+      !audio.src ||
+      (!usingProxyRef.current && isDeezerPreviewExpiringSoon(currentTrack.preview, loadedAtRef.current))
+    ) {
+      loadTrackSource(currentTrack, true, true, 0);
+      if (isHost) onSyncAudio(true, 0);
       return;
     }
     try {
@@ -386,11 +554,11 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
         if (playAttemptIdRef.current !== attemptId) return;
         setIsPlaying(true);
         setAutoplayBlocked(false);
-        if (isHost) onSyncAudio(true);
+        if (isHost) onSyncAudio(true, 0);
       })
       .catch(() => {
         if (playAttemptIdRef.current !== attemptId) return;
-        loadTrackSource(currentTrack, true, true);
+        loadTrackSource(currentTrack, true, true, 0);
       });
   };
 
@@ -400,6 +568,9 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
     if (audioRef.current) {
       audioRef.current.currentTime = val;
       setCurrentTime(val);
+      if (isHost) {
+        onSyncAudio(!audioRef.current.paused, val);
+      }
     }
   };
 
@@ -430,7 +601,7 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
       if (typeof MediaMetadata !== 'undefined') {
         const title = showTrackDetails
           ? currentTrack.titleShort
-          : `Morceau mystère #${Math.max(1, drawnCount)}`;
+          : tr(`Morceau mystère #${Math.max(1, drawnCount)}`, `Mystery track #${Math.max(1, drawnCount)}`);
         const artist = showTrackDetails ? currentTrack.artist : 'ChronoBingo · Blind Test';
         const artworkSrc = showTrackDetails
           ? currentTrack.coverBig || currentTrack.cover || '/pwa-512x512.png'
@@ -485,6 +656,7 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
     isFinished,
     totalPoolCount,
     cancelAutoNext,
+    tr,
   ]);
 
   const progressPct =
@@ -492,13 +664,34 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
 
   return (
     <section
-      aria-label="Platine musicale Deezer"
+      aria-label={tr('Platine musicale Deezer', 'Deezer music deck')}
       className="rounded-3xl bg-gradient-to-br from-[#191233] via-[#140F2A] to-[#111B29] text-[#FAF7FF] border-2 border-[#6366F1]/30 p-4 sm:p-5 shadow-[0_8px_0_rgba(19,14,41,0.22)]"
     >
+      <audio ref={preloadAudioRef} preload="auto" muted playsInline className="hidden" aria-hidden="true" />
       <audio
         ref={audioRef}
         preload="auto"
         playsInline
+        onLoadedMetadata={() => {
+          const audio = audioRef.current;
+          if (!audio) return;
+          if (Number.isFinite(audio.duration) && audio.duration > 0) {
+            setDuration(audio.duration);
+          }
+          if (pendingSeekSecRef.current !== null) {
+            const target = Math.min(
+              pendingSeekSecRef.current,
+              Math.max(0, (audio.duration || 30) - 0.5)
+            );
+            pendingSeekSecRef.current = null;
+            try {
+              audio.currentTime = target;
+              setCurrentTime(target);
+            } catch {
+              // Ignore seek error
+            }
+          }
+        }}
         onPlay={() => {
           setIsPlaying(true);
           setAutoplayBlocked(false);
@@ -554,9 +747,9 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
             audio.pause();
             setIsPlaying(false);
             if (canAutoAdvance) {
-              scheduleAutoNext(3);
+              scheduleAutoNext(pauseSec);
             } else if (isHost) {
-              onSyncAudio(false);
+              onSyncAudio(false, cur);
             }
           }
         }}
@@ -565,14 +758,20 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
           clipEndedForTrackRef.current = true;
           setIsPlaying(false);
           if (canAutoAdvance) {
-            scheduleAutoNext(3);
+            scheduleAutoNext(pauseSec);
           } else if (isHost) {
-            onSyncAudio(false);
+            onSyncAudio(false, effectiveDuration);
           }
         }}
         onError={() => {
           if (currentTrack && currentTrack.id > 0 && !usingProxyRef.current) {
-            loadTrackSource(currentTrack, true, canPlayHere && (remotePlaying || isPlaying));
+            const retryOffset = !isHost && remotePlaying ? computeSyncedTargetSec() : 0;
+            loadTrackSource(
+              currentTrack,
+              true,
+              canPlayHere && (remotePlaying || isPlaying),
+              retryOffset
+            );
             return;
           }
           setAudioError(true);
@@ -590,7 +789,9 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
             type="button"
             onClick={canPlayHere && currentTrack ? handleTogglePlay : undefined}
             aria-label={
-              isPlaying ? 'Mettre en pause le morceau' : 'Lire le morceau'
+              isPlaying
+                ? tr('Mettre en pause le morceau', 'Pause track')
+                : tr('Lire le morceau', 'Play track')
             }
             className={`group relative h-16 w-16 sm:h-24 sm:w-24 shrink-0 rounded-2xl bg-[#241B46] border border-indigo-400/25 flex items-center justify-center overflow-hidden shadow-md ${
               canPlayHere && currentTrack ? 'cursor-pointer' : 'cursor-default'
@@ -599,7 +800,7 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
             {currentTrack && showTrackDetails && currentTrack.cover && !coverFailed ? (
               <img
                 src={currentTrack.coverBig || currentTrack.cover}
-                alt={`Pochette de ${currentTrack.titleShort}`}
+                alt={tr(`Pochette de ${currentTrack.titleShort}`, `Cover for ${currentTrack.titleShort}`)}
                 decoding="async"
                 referrerPolicy="no-referrer"
                 onError={() => setCoverFailed(true)}
@@ -634,17 +835,17 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
           <div className="min-w-0 flex-1">
             <div className="flex items-center gap-2 text-xs text-[#9CA3AF] font-mono tabular-nums">
               <span>
-                Titre {drawnCount}/{totalPoolCount}
+                {tr(`Titre ${drawnCount}/${totalPoolCount}`, `Track ${drawnCount}/${totalPoolCount}`)}
               </span>
               <span aria-hidden="true">·</span>
               <span className={advancingNext ? 'text-emerald-300 font-semibold' : ''}>
                 {advancingNext
-                  ? `Suivant dans ${countdownSec} s…`
+                  ? tr(`Suivant dans ${countdownSec} s…`, `Next in ${countdownSec}s…`)
                   : isPlaying
-                    ? 'En lecture'
+                    ? tr('En lecture', 'Playing')
                     : currentTrack
-                      ? 'En pause'
-                      : 'Prêt'}
+                      ? tr('En pause', 'Paused')
+                      : tr('Prêt', 'Ready')}
               </span>
             </div>
 
@@ -659,20 +860,20 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
               ) : (
                 <div className="mt-1">
                   <h2 className="font-display text-lg sm:text-xl font-bold text-white">
-                    Morceau mystère
+                    {tr('Morceau mystère', 'Mystery track')}
                   </h2>
-                  <p className="text-sm text-[#B4B8C2]">Mode Blind Test</p>
+                  <p className="text-sm text-[#B4B8C2]">{tr('Mode Blind Test', 'Blind Test mode')}</p>
                 </div>
               )
             ) : (
               <div className="mt-1">
                 <h2 className="font-display text-lg sm:text-xl font-bold text-white">
-                  En attente du tirage
+                  {tr('En attente du tirage', 'Waiting for first draw')}
                 </h2>
                 <p className="text-sm text-[#B4B8C2]">
                   {isHost
-                    ? 'Tirez le premier morceau pour commencer.'
-                    : 'L’hôte va lancer le premier extrait.'}
+                    ? tr('Tirez le premier morceau pour commencer.', 'Draw the first track to begin.')
+                    : tr('L’hôte va lancer le premier extrait.', 'The host is about to play the first clip.')}
                 </p>
               </div>
             )}
@@ -682,32 +883,55 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
         {/* Host Primary Actions */}
         {isHost ? (
           <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
-            <button
-              type="button"
-              onClick={() => setAutoNext((v) => !v)}
-              aria-pressed={autoNext}
-              title={
-                autoNext
-                  ? 'Enchaînement automatique activé'
-                  : 'Enchaînement automatique désactivé'
-              }
-              className={`min-h-[36px] sm:min-h-[42px] inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 rounded-xl border text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                autoNext
-                  ? 'border-emerald-400/40 bg-emerald-500/20 text-emerald-200 hover:bg-emerald-500/25'
-                  : 'border-white/15 bg-white/10 text-[#9CA3AF] hover:bg-white/15 hover:text-white'
-              }`}
-            >
-              <Repeat className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-              <span>Auto</span>
-            </button>
+            <div className="inline-flex items-center rounded-xl border border-white/15 bg-white/10 overflow-hidden shrink-0">
+              <button
+                type="button"
+                onClick={() => setAutoNext((v) => !v)}
+                aria-pressed={autoNext}
+                title={
+                  autoNext
+                    ? tr(`Mode Auto-DJ activé (pause ${pauseSec}s)`, `Auto-DJ enabled (${pauseSec}s pause)`)
+                    : tr('Mode Auto-DJ désactivé', 'Auto-DJ disabled')
+                }
+                className={`min-h-[40px] sm:min-h-[42px] inline-flex items-center justify-center gap-1.5 px-2.5 sm:px-3 py-1.5 sm:py-2 text-xs sm:text-sm font-semibold transition-colors whitespace-nowrap cursor-pointer ${
+                  autoNext
+                    ? 'bg-emerald-500/25 text-emerald-200 hover:bg-emerald-500/35'
+                    : 'text-[#9CA3AF] hover:bg-white/10 hover:text-white'
+                }`}
+              >
+                <Repeat className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
+                <span>Auto-DJ</span>
+              </button>
+              {autoNext && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const idx = AUTO_DJ_PAUSES.indexOf(pauseSec);
+                    setPauseSec(AUTO_DJ_PAUSES[(idx + 1) % AUTO_DJ_PAUSES.length]);
+                  }}
+                  aria-label={tr(
+                    `Changer la pause entre deux morceaux, actuellement ${pauseSec} secondes`,
+                    `Change pause between tracks, currently ${pauseSec} seconds`
+                  )}
+                  title={tr(
+                    'Changer la pause entre deux morceaux (3s / 5s / 8s)',
+                    'Change pause between tracks (3s / 5s / 8s)'
+                  )}
+                  className="min-h-[40px] sm:min-h-[42px] px-2.5 border-l border-emerald-400/25 bg-emerald-500/15 hover:bg-emerald-500/30 font-mono text-[11px] sm:text-xs font-bold text-emerald-100 tabular-nums cursor-pointer"
+                >
+                  {pauseSec}s
+                </button>
+              )}
+            </div>
             {blindMode && currentTrack && (
               <button
                 type="button"
+                aria-pressed={revealed}
                 onClick={() => onToggleReveal(!revealed)}
-                className="min-h-[36px] sm:min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-xl border border-white/15 bg-white/10 hover:bg-white/15 text-xs sm:text-sm font-medium text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[40px] sm:min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-xl border border-white/15 bg-white/10 hover:bg-white/15 text-xs sm:text-sm font-medium text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
-                {revealed ? <EyeOff className="w-3.5 h-3.5 sm:w-4 sm:h-4" /> : <Eye className="w-3.5 h-3.5 sm:w-4 sm:h-4" />}
-                {revealed ? 'Masquer' : 'Révéler'}
+                {revealed ? <EyeOff className="w-3.5 h-3.5 sm:w-4 sm:h-4" aria-hidden="true" /> : <Eye className="w-3.5 h-3.5 sm:w-4 sm:h-4" aria-hidden="true" />}
+                {revealed ? tr('Masquer', 'Hide') : tr('Révéler', 'Reveal')}
               </button>
             )}
             <button
@@ -717,16 +941,17 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
                 onDrawNext();
               }}
               disabled={drawnCount >= totalPoolCount}
-              className="min-h-[36px] sm:min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3.5 sm:px-5 py-1.5 sm:py-2 rounded-xl bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-xs sm:text-sm font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98]"
+              className="min-h-[40px] sm:min-h-[42px] flex-1 sm:flex-none inline-flex items-center justify-center gap-1.5 sm:gap-2 px-3.5 sm:px-5 py-1.5 sm:py-2 rounded-xl bg-[#047857] hover:bg-[#065F46] disabled:opacity-40 text-xs sm:text-sm font-semibold text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer active:scale-[0.98]"
             >
-              <SkipForward className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-              {drawnCount === 0 ? 'Tirer le 1er titre' : 'Morceau suivant'}
+              <SkipForward className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" aria-hidden="true" />
+              {drawnCount === 0 ? tr('Tirer le 1er titre', 'Draw 1st track') : tr('Morceau suivant', 'Next track')}
             </button>
           </div>
         ) : (
           playerAudioEnabled && (
             <button
               type="button"
+              aria-pressed={localListenEnabled}
               onClick={() => {
                 const next = !localListenEnabled;
                 setLocalListenEnabled(next);
@@ -738,17 +963,17 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
                   setIsPlaying(false);
                 }
               }}
-              className="min-h-[36px] sm:min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-xl border border-white/15 bg-white/10 hover:bg-white/15 text-xs sm:text-sm font-medium text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              className="min-h-[40px] sm:min-h-[42px] inline-flex items-center justify-center gap-2 px-3.5 sm:px-4 py-1.5 sm:py-2 rounded-xl border border-white/15 bg-white/10 hover:bg-white/15 text-xs sm:text-sm font-medium text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
             >
               {localListenEnabled ? (
                 <>
-                  <Volume2 className="w-4 h-4 text-[#10B981]" />
-                  Audio actif ici
+                  <Volume2 className="w-4 h-4 text-[#10B981]" aria-hidden="true" />
+                  {tr('Audio actif ici', 'Audio on here')}
                 </>
               ) : (
                 <>
-                  <VolumeX className="w-4 h-4 text-[#9CA3AF]" />
-                  Écouter ici
+                  <VolumeX className="w-4 h-4 text-[#9CA3AF]" aria-hidden="true" />
+                  {tr('Écouter ici', 'Listen here')}
                 </>
               )}
             </button>
@@ -762,21 +987,21 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
           {autoplayBlocked && (
             <div className="flex flex-wrap items-center justify-between gap-2.5 rounded-xl bg-white/10 px-3.5 py-2.5 text-xs sm:text-sm">
               <span className="text-white">
-                Appuyez pour activer le son.
+                {tr('Appuyez pour activer le son.', 'Tap to enable audio.')}
               </span>
               <button
                 type="button"
                 onClick={handleTogglePlay}
-                className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-[#059669] hover:bg-[#047857] text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
+                className="min-h-[40px] px-3.5 py-1.5 rounded-lg bg-[#047857] hover:bg-[#065F46] text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
               >
-                Activer le son
+                {tr('Activer le son', 'Enable audio')}
               </button>
             </div>
           )}
 
           {audioError && (
             <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl bg-amber-500/15 border border-amber-500/30 px-3.5 py-2 text-xs text-amber-200">
-              <span>Cet extrait Deezer n’a pas pu se charger.</span>
+              <span>{tr('Cet extrait Deezer n’a pas pu se charger.', 'This Deezer preview could not load.')}</span>
               {isHost && (
                 <button
                   type="button"
@@ -786,7 +1011,7 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
                   }}
                   className="underline font-medium whitespace-nowrap cursor-pointer"
                 >
-                  Passer au suivant
+                  {tr('Passer au suivant', 'Skip to next')}
                 </button>
               )}
             </div>
@@ -795,14 +1020,14 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
           {countdownSec !== null && (
             <div className="flex items-center justify-between gap-2.5 rounded-xl bg-emerald-500/15 border border-emerald-400/35 px-3.5 py-2 text-xs text-emerald-100">
               <span className="font-semibold tabular-nums">
-                Prochain morceau dans {countdownSec} s…
+                {tr(`Prochain morceau dans ${countdownSec} s…`, `Next track in ${countdownSec}s…`)}
               </span>
               <button
                 type="button"
                 onClick={cancelAutoNext}
                 className="underline font-semibold text-white hover:text-emerald-200 whitespace-nowrap cursor-pointer"
               >
-                Annuler
+                {tr('Annuler', 'Cancel')}
               </button>
             </div>
           )}
@@ -811,10 +1036,10 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
             <button
               type="button"
               onClick={handleTogglePlay}
-              aria-label={isPlaying ? 'Mettre en pause' : 'Lire l’extrait'}
-              className="h-9 w-9 sm:h-11 sm:w-11 rounded-xl bg-white text-[#14161B] hover:bg-gray-100 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+              aria-label={isPlaying ? tr('Mettre en pause', 'Pause') : tr('Lire l’extrait', 'Play clip')}
+              className="h-10 w-10 sm:h-11 sm:w-11 rounded-xl bg-white text-[#14161B] hover:bg-gray-100 flex items-center justify-center transition-colors shrink-0 cursor-pointer"
             >
-              {isPlaying ? <Pause className="w-4 h-4 sm:w-5 sm:h-5" /> : <Play className="w-4 h-4 sm:w-5 sm:h-5 ml-0.5" />}
+              {isPlaying ? <Pause className="w-4 h-4 sm:w-5 sm:h-5" aria-hidden="true" /> : <Play className="w-4 h-4 sm:w-5 sm:h-5 ml-0.5" aria-hidden="true" />}
             </button>
 
             <button
@@ -823,10 +1048,10 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
                 clipEndedForTrackRef.current = false;
                 handleReplay();
               }}
-              aria-label="Réécouter depuis le début"
-              className="h-9 w-9 sm:h-11 sm:w-11 rounded-xl bg-white/10 hover:bg-white/15 text-white flex items-center justify-center transition-colors shrink-0 cursor-pointer"
+              aria-label={tr('Réécouter depuis le début', 'Replay from start')}
+              className="h-10 w-10 sm:h-11 sm:w-11 rounded-xl bg-white/10 hover:bg-white/15 text-white flex items-center justify-center transition-colors shrink-0 cursor-pointer"
             >
-              <RotateCcw className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
+              <RotateCcw className="w-4 h-4" aria-hidden="true" />
             </button>
 
             <div className="flex-1 flex items-center gap-2 sm:gap-2.5 min-w-0">
@@ -847,7 +1072,7 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
                   step={0.1}
                   value={Math.min(currentTime, effectiveDuration)}
                   onChange={handleSeek}
-                  aria-label="Position dans l'extrait"
+                  aria-label={tr("Position dans l'extrait", 'Clip seek position')}
                   className="absolute inset-0 w-full opacity-0 cursor-pointer"
                 />
               </div>
@@ -860,19 +1085,20 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
               <div
                 className="hidden md:flex items-center gap-0.5 p-0.5 rounded-lg bg-white/10 shrink-0"
                 role="group"
-                aria-label="Durée d'extrait"
+                aria-label={tr("Durée d'extrait", 'Clip duration')}
               >
                 {CLIP_DURATIONS.map((sec) => (
                   <button
                     key={sec}
                     type="button"
+                    aria-pressed={activeClipDuration === sec}
                     onClick={() => {
                       clipEndedForTrackRef.current = false;
                       setActiveClipDuration(sec);
                     }}
-                    className={`px-2 py-1 rounded-md font-mono text-[11px] font-semibold transition-colors cursor-pointer ${
+                    className={`min-h-[34px] px-2.5 py-1 rounded-md font-mono text-[11px] font-semibold transition-colors cursor-pointer ${
                       activeClipDuration === sec
-                        ? 'bg-[#059669] text-white'
+                        ? 'bg-[#047857] text-white'
                         : 'text-[#B4B8C2] hover:text-white'
                     }`}
                   >
@@ -886,7 +1112,7 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
               <button
                 type="button"
                 onClick={() => setMuted((m) => !m)}
-                aria-label={muted ? 'Réactiver le son' : 'Couper le son'}
+                aria-label={muted ? tr('Réactiver le son', 'Unmute') : tr('Couper le son', 'Mute')}
                 className="min-h-[44px] min-w-[44px] flex items-center justify-center text-[#9CA3AF] hover:text-white cursor-pointer"
               >
                 {muted || volume === 0 ? (
@@ -915,7 +1141,7 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
 
       {!isHost && !playerAudioEnabled && (
         <p className="mt-3 pt-3 border-t border-white/10 text-xs text-[#9CA3AF]">
-          Audio sur l’appareil de l’hôte.
+          {tr('Audio sur l’appareil de l’hôte.', 'Audio is playing on the host’s device.')}
         </p>
       )}
     </section>

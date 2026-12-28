@@ -14,8 +14,15 @@ import {
   X,
 } from 'lucide-react';
 import QRCode from 'qrcode';
+import {useI18n} from '../context/I18nContext.tsx';
+import {useAccessibleDialog} from '../hooks/useAccessibleDialog.ts';
 import {useWakeLock} from '../hooks/useWakeLock.ts';
 import type {PublicRoomState, RoomReaction} from '../types/bingo.ts';
+import {
+  STAGE_SEQUENCE,
+  TEAM_DEFINITIONS,
+  getTeamDefinition,
+} from '../utils/bingoLogic.ts';
 import type {DJPlaybackSnapshot} from './DJDeckPlayer.tsx';
 
 interface TVStageModalProps {
@@ -37,6 +44,7 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
   onToggleReveal,
   onClose,
 }) => {
+  const {tr, ts, getStageName, getTeamName} = useI18n();
   const [qrUrl, setQrUrl] = useState('');
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [coverFailed, setCoverFailed] = useState(false);
@@ -69,23 +77,22 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
     };
   }, [shareUrl]);
 
+  const dialogRef = useAccessibleDialog<HTMLDivElement>({
+    open: true,
+    onClose,
+    allowEscape: () => !document.fullscreenElement,
+  });
+
   useEffect(() => {
     const onFsChange = () => setIsFullscreen(Boolean(document.fullscreenElement));
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && !document.fullscreenElement) {
-        onClose();
-      }
-    };
     document.addEventListener('fullscreenchange', onFsChange);
-    window.addEventListener('keydown', onKeyDown);
     return () => {
       document.removeEventListener('fullscreenchange', onFsChange);
-      window.removeEventListener('keydown', onKeyDown);
       if (document.fullscreenElement) {
         document.exitFullscreen().catch(() => {});
       }
     };
-  }, [onClose]);
+  }, []);
 
   const toggleFullscreen = () => {
     if (document.fullscreenElement) {
@@ -110,6 +117,22 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
   });
 
   const nearBingoPlayers = sortedPlayers.filter((p) => p.nearBingo && !p.hasWon);
+  const teamStandings = room.settings.teamMode
+    ? TEAM_DEFINITIONS.map((def) => {
+        const members = room.players.filter((p) => p.teamId === def.id);
+        const avgPct =
+          members.length > 0
+            ? Math.round(
+                members.reduce((sum, m) => sum + (m.markedCount / m.totalCells) * 100, 0) /
+                  members.length
+              )
+            : 0;
+        const wins = room.winners.filter((w) => w.teamId === def.id).length;
+        return {def, membersCount: members.length, avgPct, wins};
+      })
+        .filter((t) => t.membersCount > 0)
+        .sort((a, b) => b.wins - a.wins || b.avgPct - a.avgPct)
+    : [];
 
   const formatSec = (s: number) => `0:${Math.max(0, Math.floor(s)).toString().padStart(2, '0')}`;
 
@@ -117,10 +140,12 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
 
   return createPortal(
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
-      aria-label="Mode Grand Écran TV"
-      className="fixed inset-0 z-[110] bg-gradient-to-br from-[#0B081A] via-[#130E2B] to-[#0B1726] text-[#FAF7FF] flex flex-col overflow-hidden select-none"
+      aria-label={tr('Mode Grand Écran TV', 'Big Screen TV Mode')}
+      className="fixed inset-0 z-[110] bg-gradient-to-br from-[#0B081A] via-[#130E2B] to-[#0B1726] text-[#FAF7FF] flex flex-col overflow-hidden select-none outline-none"
     >
       <div className="h-1.5 w-full disco-ribbon shrink-0" aria-hidden="true" />
 
@@ -135,7 +160,7 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
               <span>ChronoBingo</span>
               <span aria-hidden="true">·</span>
               <span>
-                Titre {room.drawnCount}/{room.totalPoolCount}
+                {tr('Titre', 'Track')} {room.drawnCount}/{room.totalPoolCount}
               </span>
               {room.settings.blindMode && (
                 <>
@@ -162,17 +187,19 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
               <Maximize2 className="w-4 h-4" />
             )}
             <span className="hidden sm:inline">
-              {isFullscreen ? 'Quitter plein écran' : 'Plein écran'}
+              {isFullscreen
+                ? tr('Quitter plein écran', 'Exit fullscreen')
+                : tr('Plein écran', 'Fullscreen')}
             </span>
           </button>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Fermer le mode TV"
+            aria-label={tr('Fermer le mode TV', 'Close TV mode')}
             className="min-h-[40px] px-3.5 rounded-xl bg-white/10 hover:bg-white/20 border border-white/15 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
           >
             <X className="w-4 h-4" />
-            <span>Fermer</span>
+            <span>{tr('Fermer', 'Close')}</span>
           </button>
         </div>
       </header>
@@ -186,16 +213,16 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
             <div className="w-full max-w-2xl rounded-2xl bg-gradient-to-r from-[#059669]/30 via-[#6366F1]/30 to-[#059669]/30 border border-emerald-400/50 px-5 py-3.5 flex items-center justify-center gap-3">
               <Trophy className="w-6 h-6 text-amber-300 shrink-0" />
               <span className="font-display text-lg sm:text-2xl font-bold text-white">
-                {room.lastEvent.message}
+                {ts(room.lastEvent.message)}
               </span>
             </div>
           ) : nearBingoPlayers.length > 0 ? (
             <div className="w-full max-w-xl rounded-2xl bg-amber-500/15 border border-amber-400/40 px-4 py-2.5 flex items-center justify-center gap-2.5">
               <Flame className="w-5 h-5 text-amber-300 shrink-0" />
               <span className="text-sm sm:text-base font-semibold text-amber-100">
-                Tension maximale :{' '}
+                {tr('Tension maximale :', 'Maximum tension:')}{' '}
                 {nearBingoPlayers.map((p) => `${p.avatarEmoji || '🎧'} ${p.name}`).join(', ')}{' '}
-                à 1 case du Bingo !
+                {tr('à 1 case du Bingo !', '1 tile away from Bingo!')}
               </span>
             </div>
           ) : null}
@@ -205,7 +232,10 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
             {room.currentTrack && showTrackDetails && room.currentTrack.cover && !coverFailed ? (
               <img
                 src={room.currentTrack.coverBig || room.currentTrack.cover}
-                alt={`Pochette de ${room.currentTrack.titleShort}`}
+                alt={tr(
+                  `Pochette de ${room.currentTrack.titleShort}`,
+                  `Cover of ${room.currentTrack.titleShort}`
+                )}
                 referrerPolicy="no-referrer"
                 onError={() => setCoverFailed(true)}
                 className="h-full w-full object-cover"
@@ -231,10 +261,10 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
             {room.status === 'lobby' ? (
               <>
                 <h2 className="font-display text-3xl sm:text-5xl font-bold text-balance">
-                  Scannez pour rejoindre !
+                  {tr('Scannez pour rejoindre !', 'Scan to join!')}
                 </h2>
                 <p className="text-base sm:text-xl text-white/70">
-                  Code du salon :{' '}
+                  {tr('Code du salon :', 'Room code:')}{' '}
                   <span className="font-mono font-bold text-[#34D399] tracking-[0.18em]">
                     {room.code}
                   </span>
@@ -253,22 +283,30 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
               ) : (
                 <>
                   <h2 className="font-display text-3xl sm:text-5xl font-bold">
-                    Morceau mystère #{room.drawnCount}
+                    {tr('Morceau mystère', 'Mystery track')} #{room.drawnCount}
                   </h2>
                   <p className="text-lg sm:text-xl text-indigo-200">
-                    Écoutez bien et cochez votre grille…
+                    {tr(
+                      'Écoutez bien et cochez votre grille…',
+                      'Listen closely and mark your card…'
+                    )}
                   </p>
                 </>
               )
             ) : (
               <>
                 <h2 className="font-display text-3xl sm:text-5xl font-bold">
-                  {room.settings.ambientMode ? 'Mode Boîte de nuit actif' : 'Prêt pour le tirage'}
+                  {room.settings.ambientMode
+                    ? tr('Mode Boîte de nuit actif', 'Nightclub Mode active')
+                    : tr('Prêt pour le tirage', 'Ready to draw')}
                 </h2>
                 <p className="text-base sm:text-xl text-white/70">
                   {room.settings.ambientMode
-                    ? 'Cochez les titres entendus autour de vous.'
-                    : 'Le prochain morceau arrive !'}
+                    ? tr(
+                        'Cochez les titres entendus autour de vous.',
+                        'Mark the tracks you hear around you.'
+                      )
+                    : tr('Le prochain morceau arrive !', 'The next track is coming up!')}
                 </p>
               </>
             )}
@@ -281,11 +319,16 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
                 <span>{formatSec(Math.min(playback.currentTime, playback.duration))}</span>
                 {playback.countdownSec !== null ? (
                   <span className="text-emerald-300 font-bold">
-                    Prochain titre dans {playback.countdownSec} s…
+                    {tr(
+                      `Prochain titre dans ${playback.countdownSec} s…`,
+                      `Next track in ${playback.countdownSec}s…`
+                    )}
                   </span>
                 ) : (
                   <span>
-                    {playback.isPlaying || room.audioPlaying ? 'En lecture' : 'En pause'}
+                    {playback.isPlaying || room.audioPlaying
+                      ? tr('En lecture', 'Playing')
+                      : tr('En pause', 'Paused')}
                   </span>
                 )}
                 <span>{formatSec(playback.duration)}</span>
@@ -313,17 +356,19 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
                   ) : (
                     <Eye className="w-4 h-4" />
                   )}
-                  {room.currentTrackRevealed ? 'Masquer' : 'Révéler le titre'}
+                  {room.currentTrackRevealed
+                    ? tr('Masquer', 'Hide')
+                    : tr('Révéler le titre', 'Reveal track')}
                 </button>
               )}
               <button
                 type="button"
                 onClick={onDrawNext}
                 disabled={room.drawnCount >= room.totalPoolCount}
-                className="min-h-[44px] px-6 rounded-xl bg-[#059669] hover:bg-[#047857] disabled:opacity-40 text-sm font-bold text-white inline-flex items-center gap-2 cursor-pointer transition-colors"
+                className="min-h-[44px] px-6 rounded-xl bg-[#047857] hover:bg-[#065F46] disabled:opacity-40 text-sm font-bold text-white inline-flex items-center gap-2 cursor-pointer transition-colors"
               >
                 <SkipForward className="w-4 h-4" />
-                Morceau suivant
+                {tr('Morceau suivant', 'Next track')}
               </button>
             </div>
           )}
@@ -335,33 +380,101 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
           <div className="rounded-3xl bg-white/8 border border-white/12 p-4 flex items-center gap-4">
             <div className="h-24 w-24 rounded-2xl bg-white p-1.5 shrink-0 flex items-center justify-center">
               {qrUrl ? (
-                <img src={qrUrl} alt="QR Code du salon" className="h-full w-full" />
+                <img
+                  src={qrUrl}
+                  alt={tr('QR Code du salon', 'Room QR Code')}
+                  className="h-full w-full"
+                />
               ) : (
                 <div className="h-full w-full bg-gray-100 rounded-lg" />
               )}
             </div>
             <div className="min-w-0">
-              <p className="text-xs text-white/65">Rejoindre sur téléphone</p>
+              <p className="text-xs text-white/65">
+                {tr('Rejoindre sur téléphone', 'Join on your phone')}
+              </p>
               <p className="font-mono text-3xl font-bold tracking-[0.2em] text-[#34D399] mt-0.5">
                 {room.code}
               </p>
               <p className="text-xs text-white/65 mt-1 truncate">
-                Grille {room.settings.gridSize}×{room.settings.gridSize} ·{' '}
-                {room.settings.winMode === 'line'
-                  ? '1 Ligne'
-                  : room.settings.winMode === 'two_lines'
-                    ? '2 Lignes'
-                    : 'Carton plein'}
+                {tr('Grille', 'Card')} {room.settings.gridSize}×{room.settings.gridSize} ·{' '}
+                {room.settings.winMode === 'stages'
+                  ? `${tr('Palier', 'Stage')}: ${getStageName(room.currentStage ?? 'line')}`
+                  : room.settings.winMode === 'line'
+                    ? tr('1 Ligne', '1 Line')
+                    : room.settings.winMode === 'two_lines'
+                      ? tr('2 Lignes', '2 Lines')
+                      : tr('Carton plein', 'Full House')}
               </p>
             </div>
           </div>
+
+          {room.settings.winMode === 'stages' && (
+            <div className="rounded-2xl bg-white/8 border border-white/12 p-3 grid grid-cols-3 gap-1.5">
+              {STAGE_SEQUENCE.map((stage, idx) => {
+                const winner = room.stageWinners?.[stage];
+                const isActive = !room.stageWinners?.full_house && (room.currentStage ?? 'line') === stage;
+                return (
+                  <div
+                    key={stage}
+                    className={`rounded-xl px-2 py-1.5 border text-left ${
+                      winner
+                        ? 'bg-emerald-500/20 border-emerald-400/40'
+                        : isActive
+                          ? 'bg-indigo-500/25 border-indigo-400/60'
+                          : 'bg-white/5 border-white/10 opacity-65'
+                    }`}
+                  >
+                    <p className="text-[11px] font-bold truncate">
+                      {idx + 1}. {getStageName(stage)}
+                    </p>
+                    <p className="text-[10px] text-white/75 truncate">
+                      {winner
+                        ? `🏆 ${winner.playerName}`
+                        : isActive
+                          ? tr('En cours', 'Active')
+                          : tr('À venir', 'Upcoming')}
+                    </p>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {teamStandings.length > 0 && (
+            <div className="rounded-2xl bg-white/8 border border-white/12 p-3.5 space-y-2">
+              <p className="text-xs font-bold text-white/80 uppercase tracking-wider">
+                {tr('Classement des tables', 'Table Standings')}
+              </p>
+              <div className="space-y-1.5">
+                {teamStandings.map((t) => (
+                  <div key={t.def.id} className="flex items-center justify-between gap-2 text-xs">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <span
+                        className="h-2.5 w-2.5 rounded-full shrink-0"
+                        style={{backgroundColor: t.def.color}}
+                      />
+                      <span className="font-semibold truncate">
+                        {getTeamName(t.def.id, t.def.label)}
+                      </span>
+                      <span className="text-white/55 shrink-0">({t.membersCount})</span>
+                    </div>
+                    <span className="font-mono text-white/85 tabular-nums shrink-0">
+                      {t.wins > 0 ? `🏆${t.wins} · ` : ''}
+                      {t.avgPct}%
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           {/* Live Scoreboard */}
           <div className="flex-1 rounded-3xl bg-white/8 border border-white/12 p-4 flex flex-col min-h-0">
             <div className="flex items-center justify-between pb-3 border-b border-white/10">
               <h2 className="font-display text-lg font-bold flex items-center gap-2">
                 <Users className="w-4 h-4 text-[#34D399]" />
-                Joueurs en direct
+                {tr('Joueurs en direct', 'Live Players')}
               </h2>
               <span className="font-mono text-xs text-white/70 tabular-nums">
                 {room.players.length}
@@ -371,11 +484,19 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
             <ul className="mt-3 space-y-2.5 overflow-y-auto pr-1 flex-1">
               {sortedPlayers.map((p) => {
                 const pct = Math.round((p.markedCount / p.totalCells) * 100);
+                const teamDef = getTeamDefinition(p.teamId);
                 return (
                   <li key={p.id} className="space-y-1">
                     <div className="flex items-center justify-between gap-2 text-sm">
                       <div className="flex items-center gap-2 min-w-0">
                         <span className="text-base shrink-0">{p.avatarEmoji || '🎧'}</span>
+                        {teamDef && (
+                          <span
+                            className="h-2.5 w-2.5 rounded-full shrink-0"
+                            style={{backgroundColor: teamDef.color}}
+                            title={getTeamName(teamDef.id, teamDef.label)}
+                          />
+                        )}
                         <span className="font-semibold truncate">{p.name}</span>
                         {p.hasWon ? (
                           <span className="text-xs font-bold text-amber-300 shrink-0">
@@ -383,7 +504,7 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
                           </span>
                         ) : p.nearBingo ? (
                           <span className="text-xs font-bold text-amber-300 shrink-0">
-                            · À 1 case !
+                            {tr('· À 1 case !', '· 1 tile left!')}
                           </span>
                         ) : null}
                       </div>

@@ -1,6 +1,8 @@
 import React, {useEffect, useMemo, useState} from 'react';
 import {createPortal} from 'react-dom';
 import {Printer, RefreshCw, X} from 'lucide-react';
+import {useI18n} from '../context/I18nContext.tsx';
+import {useAccessibleDialog} from '../hooks/useAccessibleDialog.ts';
 import type {BingoCell, BingoTrack, GridSize} from '../types/bingo.ts';
 import {generateBingoCard} from '../utils/bingoLogic.ts';
 
@@ -21,9 +23,11 @@ export const PrintableCardsModal: React.FC<PrintableCardsModalProps> = ({
   roomCode,
   onClose,
 }) => {
+  const {tr} = useI18n();
   const [gridSize, setGridSize] = useState<GridSize>(initialGridSize);
   const [cardCount, setCardCount] = useState<number>(4);
   const [shuffleSeed, setShuffleSeed] = useState(0);
+  const dialogRef = useAccessibleDialog<HTMLDivElement>({open: true, onClose});
 
   const cards: BingoCell[][] = useMemo(() => {
     const list: BingoCell[][] = [];
@@ -55,10 +59,12 @@ export const PrintableCardsModal: React.FC<PrintableCardsModalProps> = ({
 
   return createPortal(
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       role="dialog"
       aria-modal="true"
-      aria-label="Imprimer des cartons de bingo"
-      className="bingo-print-portal fixed inset-0 z-[115] bg-[#0B0818]/80 backdrop-blur-sm overflow-y-auto p-3 sm:p-6"
+      aria-labelledby="printable-cards-title"
+      className="bingo-print-portal fixed inset-0 z-[115] bg-[#0B0818]/80 backdrop-blur-sm overflow-y-auto p-3 sm:p-6 outline-none"
       onClick={onClose}
     >
       <div
@@ -68,11 +74,15 @@ export const PrintableCardsModal: React.FC<PrintableCardsModalProps> = ({
         {/* Interactive Toolbar (hidden when printing) */}
         <div className="no-print disco-card rounded-3xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
-            <h2 className="font-display text-lg sm:text-xl font-bold text-[#1A1330] dark:text-[#FAF7FF]">
-              Impression papier / PDF
+            <h2
+              id="printable-cards-title"
+              className="font-display text-lg sm:text-xl font-bold text-[#1A1330] dark:text-[#FAF7FF]"
+            >
+              {tr('Impression papier / PDF', 'Print / PDF Cards')}
             </h2>
             <p className="text-xs text-[#574D73] dark:text-[#B8B0D4]">
-              {title} · {cards.length} cartons uniques prêts à découper
+              {title} · {cards.length}{' '}
+              {tr('cartons uniques prêts à découper', 'unique cards ready to print')}
             </p>
           </div>
 
@@ -119,7 +129,7 @@ export const PrintableCardsModal: React.FC<PrintableCardsModalProps> = ({
               className="min-h-[38px] px-3 rounded-xl bg-[#F4F5F7] dark:bg-[#1E212B] hover:bg-[#E7E9EE] dark:hover:bg-[#282C38] text-xs font-semibold text-[#111318] dark:text-[#F5F4F0] inline-flex items-center gap-1.5 cursor-pointer"
             >
               <RefreshCw className="w-3.5 h-3.5" />
-              Mélanger
+              {tr('Mélanger', 'Shuffle')}
             </button>
 
             <button
@@ -128,13 +138,13 @@ export const PrintableCardsModal: React.FC<PrintableCardsModalProps> = ({
               className="min-h-[38px] px-4 rounded-xl bg-[#059669] hover:bg-[#047857] text-white text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
               <Printer className="w-4 h-4" />
-              Imprimer / PDF
+              {tr('Imprimer / PDF', 'Print / PDF')}
             </button>
 
             <button
               type="button"
               onClick={onClose}
-              aria-label="Fermer"
+              aria-label={tr('Fermer', 'Close')}
               className="min-h-[38px] min-w-[38px] rounded-xl bg-[#F4F5F7] dark:bg-[#1E212B] flex items-center justify-center text-[#111318] dark:text-[#F5F4F0] cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -156,12 +166,12 @@ export const PrintableCardsModal: React.FC<PrintableCardsModalProps> = ({
               <div className="flex items-center justify-between gap-2 pb-2.5 mb-2.5 border-b-2 border-[#111318]">
                 <div className="min-w-0">
                   <p className="text-[11px] font-mono font-bold uppercase tracking-wider text-[#4B5563]">
-                    ChronoBingo {roomCode ? `· Salon ${roomCode}` : ''}
+                    ChronoBingo {roomCode ? `· ${tr('Salon', 'Room')} ${roomCode}` : ''}
                   </p>
                   <h3 className="font-display text-base font-bold truncate">{title}</h3>
                 </div>
                 <span className="font-mono text-xs font-bold px-2 py-0.5 border border-[#111318] rounded-md shrink-0">
-                  Carton #{cardIdx + 1}
+                  {tr('Carton', 'Card')} #{cardIdx + 1}
                 </span>
               </div>
 

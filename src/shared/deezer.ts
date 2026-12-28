@@ -291,6 +291,45 @@ export async function searchDeezerCatalog(
   return {type: 'playlist', playlists};
 }
 
+export async function fetchDeezerPlaylist(
+  id: string
+): Promise<{id: number; title: string; tracks: BingoTrack[]}> {
+  const [meta, tracksData] = await Promise.all([
+    fetchDeezerJson(`/playlist/${id}`),
+    fetchDeezerJson(`/playlist/${id}/tracks?limit=100`),
+  ]);
+  const items = Array.isArray(tracksData.data) ? tracksData.data : [];
+  const tracks = deduplicateTracks(
+    items
+      .map((item) => normalizeTrack(item as Record<string, unknown>))
+      .filter((t): t is BingoTrack => t !== null)
+  );
+  return {
+    id: Number(id),
+    title: typeof meta.title === 'string' ? meta.title : 'Playlist Deezer',
+    tracks,
+  };
+}
+
+export async function fetchDeezerArtistTop(
+  id: string
+): Promise<{title: string; tracks: BingoTrack[]}> {
+  const [artistMeta, topData] = await Promise.all([
+    fetchDeezerJson(`/artist/${id}`),
+    fetchDeezerJson(`/artist/${id}/top?limit=50`),
+  ]);
+  const items = Array.isArray(topData.data) ? topData.data : [];
+  const tracks = deduplicateTracks(
+    items
+      .map((item) => normalizeTrack(item as Record<string, unknown>))
+      .filter((t): t is BingoTrack => t !== null)
+  );
+  return {
+    title: typeof artistMeta.name === 'string' ? `Top ${artistMeta.name}` : 'Top Artiste',
+    tracks,
+  };
+}
+
 function parseAllowedDzcdnAudioUrl(rawUrl: string): URL | null {
   if (rawUrl.length === 0 || rawUrl.length > 1024) return null;
   let parsed: URL;
@@ -408,4 +447,86 @@ export async function refreshDeezerTracks(validIds: number[]): Promise<BingoTrac
     }
   }
   return deduplicateTracks(refreshed);
+}
+
+export async function fetchDeezerCoverImage(
+  rawUrl: string
+): Promise<
+  | {ok: true; bytes: ArrayBuffer; contentType: string}
+  | {ok: false; status: number; error: string}
+> {
+  if (!isAllowedDeezerMediaUrl(rawUrl)) {
+    return {ok: false, status: 400, error: 'URL de pochette non autorisée.'};
+  }
+
+  let currentUrl = new URL(rawUrl);
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 7000);
+
+  try {
+    let imgResp: Response | null = null;
+    for (let hop = 0; hop < 3; hop++) {
+      const resp = await fetch(currentUrl.toString(), {
+        signal: controller.signal,
+        redirect: 'manual',
+        headers: {
+          Accept: 'image/jpeg,image/png,image/webp,image/*;q=0.8',
+          'User-Agent': 'ChronoBingo/1.0',
+        },
+      });
+
+      if (
+        resp.status === 301 ||
+        resp.status === 302 ||
+        resp.status === 303 ||
+        resp.status === 307 ||
+        resp.status === 308
+      ) {
+        const location = resp.headers.get('location');
+        if (!location || hop === 2) {
+          return {ok: false, status: 502, error: 'Redirection image refusée.'};
+        }
+        let resolved: string;
+        try {
+          resolved = new URL(location, currentUrl).toString();
+        } catch {
+          return {ok: false, status: 502, error: 'Redirection image invalide.'};
+        }
+        if (!isAllowedDeezerMediaUrl(resolved)) {
+          return {ok: false, status: 502, error: 'Redirection image non autorisée.'};
+        }
+        currentUrl = new URL(resolved);
+        continue;
+      }
+
+      imgResp = resp;
+      break;
+    }
+
+    if (!imgResp || !imgResp.ok) {
+      return {ok: false, status: 502, error: 'Pochette indisponible.'};
+    }
+
+    const rawContentType = (imgResp.headers.get('content-type') || 'image/jpeg')
+      .split(';')[0]
+      .trim()
+      .toLowerCase();
+    if (!rawContentType.startsWith('image/')) {
+      return {ok: false, status: 502, error: 'Type de fichier image invalide.'};
+    }
+
+    const declaredLength = Number(imgResp.headers.get('content-length') || 0);
+    if (declaredLength > 1.5 * 1024 * 1024) {
+      return {ok: false, status: 502, error: 'Image trop volumineuse.'};
+    }
+
+    const bytes = await imgResp.arrayBuffer();
+    if (bytes.byteLength === 0 || bytes.byteLength > 1.5 * 1024 * 1024) {
+      return {ok: false, status: 502, error: 'Taille d’image inattendue.'};
+    }
+
+    return {ok: true, bytes, contentType: rawContentType};
+  } finally {
+    clearTimeout(timeout);
+  }
 }

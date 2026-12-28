@@ -23,10 +23,10 @@ export default defineConfig(() => {
         ],
         manifest: {
           id: '/',
-          name: 'ChronoBingo — Bingo Musical Deezer',
+          name: 'ChronoBingo — Bingo Musical & Karaoké',
           short_name: 'ChronoBingo',
           description:
-            'Bingo musical multijoueur entre amis avec les extraits gratuits Deezer.',
+            'Bingo musical multijoueur et mode Karaoké avec paroles synchronisées gratuites.',
           theme_color: '#130E29',
           background_color: '#0D0A1C',
           display: 'standalone',
@@ -37,19 +37,19 @@ export default defineConfig(() => {
           categories: ['games', 'music', 'entertainment'],
           icons: [
             {
-              src: '/pwa-192x192.png?v=2',
+              src: '/pwa-192x192.png?v=3',
               sizes: '192x192',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-512x512.png?v=2',
+              src: '/pwa-512x512.png?v=3',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'any',
             },
             {
-              src: '/pwa-maskable-512x512.png?v=2',
+              src: '/pwa-maskable-512x512.png?v=3',
               sizes: '512x512',
               type: 'image/png',
               purpose: 'maskable',
@@ -59,10 +59,16 @@ export default defineConfig(() => {
         workbox: {
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,jpg,woff,woff2}'],
+          globIgnores: [
+            '**/og-card.jpg',
+            '**/*cyrillic*.woff2',
+            '**/*greek*.woff2',
+            '**/*vietnamese*.woff2',
+          ],
           navigateFallbackDenylist: [/^\/api\//, /^\/ws/],
           runtimeCaching: [
             {
-              urlPattern: /^https:\/\/e-cdns-images\.dzcdn\.net\/.*/i,
+              urlPattern: /^https:\/\/(?:e-cdns-images|cdn-images)\.dzcdn\.net\/.*/i,
               handler: 'StaleWhileRevalidate',
               options: {
                 cacheName: 'deezer-covers-cache',
@@ -72,6 +78,20 @@ export default defineConfig(() => {
                 },
                 cacheableResponse: {
                   statuses: [0, 200],
+                },
+              },
+            },
+            {
+              urlPattern: ({url}) => url.pathname.startsWith('/api/lyrics/'),
+              handler: 'StaleWhileRevalidate',
+              options: {
+                cacheName: 'karaoke-lyrics-cache',
+                expiration: {
+                  maxEntries: 80,
+                  maxAgeSeconds: 60 * 60 * 24 * 7,
+                },
+                cacheableResponse: {
+                  statuses: [200],
                 },
               },
             },
@@ -111,8 +131,6 @@ export default defineConfig(() => {
         output: {
           manualChunks(id) {
             if (!id.includes('node_modules')) return;
-            if (id.includes('three')) return 'vendor-three';
-            if (id.includes('motion')) return 'vendor-motion';
             if (id.includes('lucide-react')) return 'vendor-icons';
             if (id.includes('react-dom') || id.includes('/react/')) return 'vendor-react';
           },

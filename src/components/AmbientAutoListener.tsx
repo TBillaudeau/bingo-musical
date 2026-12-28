@@ -14,6 +14,7 @@ import {
   Volume2,
   X,
 } from 'lucide-react';
+import {useI18n} from '../context/I18nContext.tsx';
 import type {BingoCell} from '../types/bingo.ts';
 import {
   AcousticFingerprintIndex,
@@ -114,8 +115,8 @@ function blobToBase64(blob: Blob): Promise<string> {
   });
 }
 
-function formatNowTime(): string {
-  return new Date().toLocaleTimeString('fr-FR', {
+function formatNowTime(locale: string): string {
+  return new Date().toLocaleTimeString(locale, {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
@@ -130,6 +131,8 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
   onAutoMarkCell,
   onResetRound,
 }) => {
+  const {tr, ts, isEn} = useI18n();
+  const timeLocale = isEn ? 'en-US' : 'fr-FR';
   const [isListening, setIsListening] = useState(false);
   const [phase, setPhase] = useState<'idle' | 'starting' | 'listening' | 'analyzing'>('idle');
   const [secondsLeft, setSecondsLeft] = useState<number>(Math.ceil(CAPTURE_DURATION_MS / 1000));
@@ -252,7 +255,7 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
       }
 
       if (rafRef.current !== null) {
-        cancelAnimationFrame(rafRef.current);
+        window.clearInterval(rafRef.current);
         rafRef.current = null;
       }
 
@@ -347,18 +350,18 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
       setPendingSuggestion(null);
       setStatusBanner({
         kind: 'matched',
-        title: `Coché : ${title} — ${artist}`,
+        title: tr(`Coché : ${title} — ${artist}`, `Marked: ${title} — ${artist}`),
         detail:
           source === 'fingerprint'
-            ? `Empreinte audio (${confidence} %)`
+            ? tr(`Empreinte audio (${confidence} %)`, `Audio fingerprint (${confidence}%)`)
             : confirmedTwice
-              ? 'Confirmé sur 2 écoutes'
-              : `Reconnu (${confidence} %)`,
+              ? tr('Confirmé sur 2 écoutes', 'Confirmed across 2 listens')
+              : tr(`Reconnu (${confidence} %)`, `Recognized (${confidence}%)`),
       });
       setDetections((prev) => [
         {
           id: `${Date.now()}-${cellIndex}`,
-          timeLabel: formatNowTime(),
+          timeLabel: formatNowTime(timeLocale),
           matched: true,
           source,
           title,
@@ -368,7 +371,7 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
         ...prev.slice(0, 3),
       ]);
     },
-    []
+    [tr, timeLocale]
   );
 
   const readRecentPcmFromRing = useCallback((maxSeconds: number): Float32Array | null => {
@@ -414,7 +417,7 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
     if (unmarked.size === 0) {
       setStatusBanner({
         kind: 'matched',
-        title: 'Grille complète !',
+        title: tr('Grille complète !', 'Card complete!'),
       });
       stopListening(true);
       return true;
@@ -464,13 +467,13 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
       });
       setStatusBanner({
         kind: 'heard',
-        title: `Probable : ${title} — ${artist}`,
-        detail: 'Confirmez ou attendez quelques secondes.',
+        title: tr(`Probable : ${title} — ${artist}`, `Likely: ${title} — ${artist}`),
+        detail: tr('Confirmez ou attendez quelques secondes.', 'Confirm or wait a few seconds.'),
       });
     }
 
     return false;
-  }, [commitAutoMark, readRecentPcmFromRing, stopListening]);
+  }, [commitAutoMark, readRecentPcmFromRing, stopListening, tr]);
 
   /**
    * Index all unmarked Bingo card tracks via /api/deezer/preview/:trackId in parallel batches.
@@ -525,12 +528,22 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
     const analyser = analyserRef.current;
     if (!analyser) return;
 
+    if (rafRef.current !== null) {
+      window.clearInterval(rafRef.current);
+      rafRef.current = null;
+    }
+
     const timeData = new Uint8Array(analyser.fftSize);
     const freqData = new Uint8Array(analyser.frequencyBinCount);
-    let lastUiUpdate = 0;
 
-    const tick = (now: number) => {
-      if (!activeRef.current || !analyserRef.current) return;
+    const tick = () => {
+      if (!activeRef.current || !analyserRef.current) {
+        if (rafRef.current !== null) {
+          window.clearInterval(rafRef.current);
+          rafRef.current = null;
+        }
+        return;
+      }
 
       analyser.getByteTimeDomainData(timeData);
       let sumSquares = 0;
@@ -547,27 +560,26 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
         activeFramesRef.current += 1;
       }
 
-      if (now - lastUiUpdate >= 55) {
-        lastUiUpdate = now;
-        analyser.getByteFrequencyData(freqData);
-        const usableBins = Math.min(freqData.length, 48);
-        const step = Math.max(1, Math.floor(usableBins / BAR_COUNT));
-        const nextBars: number[] = [];
-        for (let b = 0; b < BAR_COUNT; b++) {
-          let avg = 0;
-          for (let j = 0; j < step; j++) {
-            avg += freqData[b * step + j] || 0;
-          }
-          avg /= step * 255;
-          nextBars.push(Math.max(0.1, Math.min(1, avg * 1.65 + rms * 1.1)));
-        }
-        setLevels(nextBars);
-      }
+      // Skip visual equalizer repaints while app is in background to save battery
+      if (typeof document !== 'undefined' && document.hidden) return;
 
-      rafRef.current = requestAnimationFrame(tick);
+      analyser.getByteFrequencyData(freqData);
+      const usableBins = Math.min(freqData.length, 48);
+      const step = Math.max(1, Math.floor(usableBins / BAR_COUNT));
+      const nextBars: number[] = [];
+      for (let b = 0; b < BAR_COUNT; b++) {
+        let avg = 0;
+        for (let j = 0; j < step; j++) {
+          avg += freqData[b * step + j] || 0;
+        }
+        avg /= step * 255;
+        nextBars.push(Math.max(0.1, Math.min(1, avg * 1.65 + rms * 1.1)));
+      }
+      setLevels(nextBars);
     };
 
-    rafRef.current = requestAnimationFrame(tick);
+    tick();
+    rafRef.current = window.setInterval(tick, 100);
   }, []);
 
   const scheduleNextCycleRef = useRef<() => void>(() => {});
@@ -586,7 +598,7 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
     if (remaining.length === 0) {
       setStatusBanner({
         kind: 'matched',
-        title: 'Grille complète !',
+        title: tr('Grille complète !', 'Card complete!'),
       });
       stopListening(true);
       return;
@@ -678,8 +690,8 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
       ) {
         setStatusBanner({
           kind: 'silent',
-          title: 'Son faible',
-          detail: 'Approchez-vous de la musique.',
+          title: tr('Son faible', 'Low audio'),
+          detail: tr('Approchez-vous de la musique.', 'Move closer to the music.'),
         });
         nextCycleTimerRef.current = window.setTimeout(() => {
           scheduleNextCycleRef.current();
@@ -708,7 +720,7 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
       if (candidates.length === 0) {
         setStatusBanner({
           kind: 'matched',
-          title: 'Grille complète !',
+          title: tr('Grille complète !', 'Card complete!'),
         });
         stopListening(true);
         return;
@@ -744,11 +756,17 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
           if (fpIndexRef.current.count > 0) {
             setStatusBanner({
               kind: 'info',
-              title: 'Empreinte audio locale active (hors-ligne)',
+              title: tr(
+                'Empreinte audio locale active (hors-ligne)',
+                'Local audio fingerprinting active (offline)'
+              ),
               detail:
                 typeof data.error === 'string' && data.error.trim()
-                  ? data.error
-                  : 'La reconnaissance locale continue de surveiller vos titres.',
+                  ? ts(data.error)
+                  : tr(
+                      'La reconnaissance locale continue de surveiller vos titres.',
+                      'Local recognition continues monitoring your card tracks.'
+                    ),
             });
             nextCycleTimerRef.current = window.setTimeout(() => {
               scheduleNextCycleRef.current();
@@ -758,11 +776,14 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
 
           setStatusBanner({
             kind: 'error',
-            title: 'Analyse interrompue',
+            title: tr('Analyse interrompue', 'Analysis interrupted'),
             detail:
               typeof data.error === 'string' && data.error.trim()
-                ? data.error
-                : 'Impossible d’analyser la musique pour le moment.',
+                ? ts(data.error)
+                : tr(
+                    'Impossible d’analyser la musique pour le moment.',
+                    'Unable to analyze music right now.'
+                  ),
           });
           if (resp.status === 403 || resp.status === 503 || resp.status === 400) {
             stopListening(true);
@@ -802,8 +823,8 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
               });
               setStatusBanner({
                 kind: 'heard',
-                title: `Probable : ${title} — ${artist}`,
-                detail: 'Confirmez ou attendez la 2e écoute.',
+                title: tr(`Probable : ${title} — ${artist}`, `Likely: ${title} — ${artist}`),
+                detail: tr('Confirmez ou attendez la 2e écoute.', 'Confirm or wait for the 2nd check.'),
               });
             }
           }
@@ -811,24 +832,27 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
           lastSuggestedIdxRef.current = -1;
           setStatusBanner({
             kind: 'heard',
-            title: `Entendu : ${heardSong}${heardArtist ? ` — ${heardArtist}` : ''}`,
-            detail: 'Absent de votre grille.',
+            title: tr(
+              `Entendu : ${heardSong}${heardArtist ? ` — ${heardArtist}` : ''}`,
+              `Heard: ${heardSong}${heardArtist ? ` — ${heardArtist}` : ''}`
+            ),
+            detail: tr('Absent de votre grille.', 'Not on your card.'),
           });
           setDetections((prev) => [
             {
               id: `${Date.now()}-heard`,
-              timeLabel: formatNowTime(),
+              timeLabel: formatNowTime(timeLocale),
               matched: false,
               source: 'lyric',
               title: heardSong,
-              artist: heardArtist || 'Artiste inconnu',
+              artist: heardArtist || tr('Artiste inconnu', 'Unknown artist'),
             },
             ...prev.slice(0, 3),
           ]);
         } else {
           setStatusBanner({
             kind: 'info',
-            title: 'Écoute en cours…',
+            title: tr('Écoute en cours…', 'Listening…'),
           });
         }
       } catch (err) {
@@ -860,7 +884,7 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
         }
       }
     }, CAPTURE_DURATION_MS);
-  }, [clearCycleTimers, commitAutoMark, runLocalFingerprintCheck, stopListening]);
+  }, [clearCycleTimers, commitAutoMark, runLocalFingerprintCheck, stopListening, tr, timeLocale]);
 
   useEffect(() => {
     scheduleNextCycleRef.current = runCaptureCycle;
@@ -871,8 +895,8 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
     if (remainingTrackCount === 0) {
       setStatusBanner({
         kind: 'matched',
-        title: 'Toutes vos cases sont déjà cochées !',
-        detail: 'Cliquez sur Crier BINGO pour valider votre carton.',
+        title: tr('Toutes vos cases sont déjà cochées !', 'All your squares are already marked!'),
+        detail: tr('Cliquez sur Crier BINGO pour valider votre carton.', 'Tap Call BINGO to validate your card.'),
       });
       return;
     }
@@ -884,9 +908,11 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
     ) {
       setStatusBanner({
         kind: 'error',
-        title: 'Microphone non pris en charge',
-        detail:
+        title: tr('Microphone non pris en charge', 'Microphone not supported'),
+        detail: tr(
           'Votre navigateur ne supporte pas la capture micro en direct. Vous pouvez continuer à cocher vos cases manuellement.',
+          'Your browser does not support live microphone capture. You can keep marking squares manually.'
+        ),
       });
       return;
     }
@@ -895,7 +921,7 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
     setPendingSuggestion(null);
     setStatusBanner({
       kind: 'info',
-      title: 'Activation du micro…',
+      title: tr('Activation du micro…', 'Starting microphone…'),
     });
 
     try {
@@ -975,7 +1001,7 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
       setIsListening(true);
       setStatusBanner({
         kind: 'info',
-        title: 'Écoute active',
+        title: tr('Écoute active', 'Listening active'),
       });
 
       startMeterLoop();
@@ -998,21 +1024,29 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
       if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
         setStatusBanner({
           kind: 'error',
-          title: 'Accès au microphone refusé',
-          detail:
+          title: tr('Accès au microphone refusé', 'Microphone access denied'),
+          detail: tr(
             'Autorisez le micro dans les réglages du navigateur pour utiliser le cochage automatique.',
+            'Allow microphone access in your browser settings to use auto-marking.'
+          ),
         });
       } else if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
         setStatusBanner({
           kind: 'error',
-          title: 'Aucun microphone détecté',
-          detail: 'Branchez ou activez un microphone puis réessayez.',
+          title: tr('Aucun microphone détecté', 'No microphone detected'),
+          detail: tr(
+            'Branchez ou activez un microphone puis réessayez.',
+            'Connect or enable a microphone and try again.'
+          ),
         });
       } else {
         setStatusBanner({
           kind: 'error',
-          title: 'Impossible d’accéder au microphone',
-          detail: 'Vérifiez qu’aucune autre application ne bloque le micro.',
+          title: tr('Impossible d’accéder au microphone', 'Unable to access microphone'),
+          detail: tr(
+            'Vérifiez qu’aucune autre application ne bloque le micro.',
+            'Make sure no other app is using the microphone.'
+          ),
         });
       }
     }
@@ -1036,7 +1070,7 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
 
   return (
     <section
-      aria-label="Mode Boîte de nuit"
+      aria-label={tr('Mode Boîte de nuit', 'Live Club mode')}
       className="rounded-3xl bg-gradient-to-r from-[#1A1338] via-[#171232] to-[#11242B] text-[#FAF7FF] border-2 border-[#6366F1]/35 p-4 sm:p-6 shadow-[0_8px_0_rgba(19,14,41,0.22)] space-y-4"
     >
       {/* Top Row: Club Mode Title & Actions */}
@@ -1047,13 +1081,16 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
           </div>
           <div className="min-w-0">
             <p className="text-xs font-mono text-emerald-400 font-semibold">
-              Boîte de nuit
+              {tr('Boîte de nuit', 'Live Club')}
             </p>
             <h2 className="font-display text-base sm:text-lg font-bold text-white">
-              Écoute live
+              {tr('Écoute live', 'Live listening')}
             </h2>
             <p className="text-xs text-[#B4B8C2]">
-              Cochez manuellement ou activez le micro pour détecter les titres.
+              {tr(
+                'Cochez manuellement ou activez le micro pour détecter les titres.',
+                'Mark squares manually or enable the mic to detect tracks automatically.'
+              )}
             </p>
           </div>
         </div>
@@ -1071,7 +1108,7 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
               ) : (
                 <Mic className="w-4 h-4 shrink-0" />
               )}
-              <span>Écoute auto (micro)</span>
+              <span>{tr('Écoute auto (micro)', 'Auto-listen (mic)')}</span>
             </button>
           ) : (
             <>
@@ -1086,7 +1123,9 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
                 ) : (
                   <Sparkles className="w-4 h-4 shrink-0" />
                 )}
-                <span>{phase === 'analyzing' ? 'Analyse…' : 'Analyser maintenant'}</span>
+                <span>
+                  {phase === 'analyzing' ? tr('Analyse…', 'Analyzing…') : tr('Analyser maintenant', 'Analyze now')}
+                </span>
               </button>
 
               <button
@@ -1095,7 +1134,7 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
                 className="min-h-[38px] sm:min-h-[42px] inline-flex items-center justify-center gap-2 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-red-500/20 hover:bg-red-500/30 border border-red-400/40 text-xs font-bold text-red-200 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
               >
                 <MicOff className="w-4 h-4 shrink-0" />
-                <span>Arrêter</span>
+                <span>{tr('Arrêter', 'Stop')}</span>
               </button>
             </>
           )}
@@ -1107,7 +1146,7 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
               className="min-h-[38px] sm:min-h-[42px] inline-flex items-center justify-center gap-2 px-3 sm:px-3.5 py-1.5 sm:py-2 rounded-xl bg-white/10 hover:bg-white/15 border border-white/15 text-xs font-semibold text-white whitespace-nowrap shrink-0 cursor-pointer"
             >
               <RotateCcw className="w-3.5 h-3.5 shrink-0" />
-              <span>Nouvelle manche</span>
+              <span>{tr('Nouvelle manche', 'New round')}</span>
             </button>
           )}
         </div>
@@ -1133,25 +1172,31 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
                 {phase === 'analyzing' ? (
                   <>
                     <Loader2 className="w-3.5 h-3.5 text-indigo-300 animate-spin shrink-0" />
-                    <span>Vérification paroles en complément…</span>
+                    <span>{tr('Vérification paroles en complément…', 'Checking lyrics backup…')}</span>
                   </>
                 ) : (
                   <>
                     <Volume2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
-                    <span>Écoute de la pièce active</span>
+                    <span>{tr('Écoute de la pièce active', 'Room audio listening active')}</span>
                   </>
                 )}
               </p>
               <p className="text-xs text-[#B4B8C2] font-mono tabular-nums flex flex-wrap items-center gap-x-2">
                 <span className="inline-flex items-center gap-1 text-emerald-300">
                   <Fingerprint className="w-3 h-3 shrink-0" />
-                  Empreintes : {indexProgress.done}/{indexProgress.total}
+                  {tr(
+                    `Empreintes : ${indexProgress.done}/${indexProgress.total}`,
+                    `Fingerprints: ${indexProgress.done}/${indexProgress.total}`
+                  )}
                 </span>
                 <span aria-hidden="true">·</span>
                 <span>
                   {phase === 'analyzing'
-                    ? `${remainingTrackCount} restante${remainingTrackCount > 1 ? 's' : ''}`
-                    : `Relais paroles dans ${secondsLeft} s`}
+                    ? tr(
+                        `${remainingTrackCount} restante${remainingTrackCount > 1 ? 's' : ''}`,
+                        `${remainingTrackCount} left`
+                      )
+                    : tr(`Relais paroles dans ${secondsLeft} s`, `Lyric check in ${secondsLeft}s`)}
                 </span>
               </p>
             </div>
@@ -1165,8 +1210,14 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
           <div className="min-w-0">
             <p className="text-xs font-mono text-indigo-200">
               {pendingSuggestion.source === 'fingerprint'
-                ? `Empreinte audio à confirmer (${pendingSuggestion.confidence} %)`
-                : `Détection à confirmer (${pendingSuggestion.confidence} %)`}
+                ? tr(
+                    `Empreinte audio à confirmer (${pendingSuggestion.confidence} %)`,
+                    `Confirm audio match (${pendingSuggestion.confidence}%)`
+                  )
+                : tr(
+                    `Détection à confirmer (${pendingSuggestion.confidence} %)`,
+                    `Confirm detection (${pendingSuggestion.confidence}%)`
+                  )}
             </p>
             <p className="text-sm font-bold text-white truncate">
               {pendingSuggestion.title} — {pendingSuggestion.artist}
@@ -1186,7 +1237,7 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
               className="flex-1 sm:flex-initial min-h-[40px] inline-flex items-center justify-center gap-1.5 px-3.5 py-2 rounded-xl bg-[#10B981] hover:bg-[#059669] text-xs font-bold text-white transition-colors whitespace-nowrap cursor-pointer"
             >
               <Check className="w-4 h-4 shrink-0" />
-              <span>Cocher cette case</span>
+              <span>{tr('Cocher cette case', 'Mark this square')}</span>
             </button>
             <button
               type="button"
@@ -1194,7 +1245,7 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
                 lastSuggestedIdxRef.current = -1;
                 setPendingSuggestion(null);
               }}
-              aria-label="Ignorer cette suggestion"
+              aria-label={tr('Ignorer cette suggestion', 'Dismiss suggestion')}
               className="min-h-[40px] min-w-[40px] inline-flex items-center justify-center rounded-xl bg-white/10 hover:bg-white/20 text-white transition-colors cursor-pointer"
             >
               <X className="w-4 h-4" />
@@ -1236,7 +1287,9 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
       {/* Recent Auto-Detections Log */}
       {detections.length > 0 && (
         <div className="pt-2 border-t border-white/10 space-y-1.5">
-          <p className="text-[11px] font-mono text-[#9CA3AF]">Dernières détections micro</p>
+          <p className="text-[11px] font-mono text-[#9CA3AF]">
+            {tr('Dernières détections micro', 'Recent mic detections')}
+          </p>
           <ul className="divide-y divide-white/10">
             {detections.map((item) => (
               <li
@@ -1255,8 +1308,8 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
                 <span className="font-mono text-[11px] text-[#9CA3AF] shrink-0 tabular-nums">
                   {item.matched
                     ? item.source === 'fingerprint'
-                      ? 'Empreinte · '
-                      : 'Coché · '
+                      ? tr('Empreinte · ', 'Fingerprint · ')
+                      : tr('Coché · ', 'Marked · ')
                     : ''}
                   {item.timeLabel}
                 </span>

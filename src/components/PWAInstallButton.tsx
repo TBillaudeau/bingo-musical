@@ -1,6 +1,8 @@
-import React, {useEffect, useState} from 'react';
+import React, {useState} from 'react';
 import {createPortal} from 'react-dom';
 import {Disc3, Download, Share, Smartphone, X} from 'lucide-react';
+import {useI18n} from '../context/I18nContext.tsx';
+import {useAccessibleDialog} from '../hooks/useAccessibleDialog.ts';
 import {usePWAInstall} from '../hooks/usePWAInstall.ts';
 import {hapticTap} from '../utils/haptics.ts';
 
@@ -11,17 +13,13 @@ interface PWAInstallButtonProps {
 export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
   variant = 'header',
 }) => {
+  const {tr} = useI18n();
   const {isInstallable, isInstalled, isIOS, install} = usePWAInstall();
   const [showGuide, setShowGuide] = useState(false);
-
-  useEffect(() => {
-    if (!showGuide) return;
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setShowGuide(false);
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [showGuide]);
+  const dialogRef = useAccessibleDialog<HTMLDivElement>({
+    open: showGuide,
+    onClose: () => setShowGuide(false),
+  });
 
   if (isInstalled) {
     return null;
@@ -40,7 +38,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
     showGuide && typeof document !== 'undefined'
       ? createPortal(
           <div
-            className="fixed inset-0 z-[100] flex items-center justify-center bg-[#0B0818]/75 backdrop-blur-sm p-4 overflow-y-auto"
+            ref={dialogRef}
+            tabIndex={-1}
+            className="fixed inset-0 z-[100] flex items-center justify-center bg-[#0B0818]/75 backdrop-blur-sm p-4 overflow-y-auto outline-none"
             role="dialog"
             aria-modal="true"
             aria-labelledby="pwa-guide-title"
@@ -60,17 +60,20 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                       id="pwa-guide-title"
                       className="font-display text-2xl font-bold text-[#1A1330] dark:text-[#FAF7FF] leading-tight"
                     >
-                      Installer ChronoBingo
+                      {tr('Installer ChronoBingo', 'Install ChronoBingo')}
                     </h3>
                     <p className="mt-1 text-sm text-[#574D73] dark:text-[#B8B0D4]">
-                      Ajoutez l’app sur votre écran d’accueil pour lancer vos soirées disco en plein écran.
+                      {tr(
+                        'Ajoutez l’app sur votre écran d’accueil pour lancer vos soirées disco en plein écran.',
+                        'Add the app to your home screen to launch full-screen party sessions.'
+                      )}
                     </p>
                   </div>
                 </div>
                 <button
                   type="button"
                   onClick={() => setShowGuide(false)}
-                  aria-label="Fermer"
+                  aria-label={tr('Fermer', 'Close')}
                   className="min-h-[42px] min-w-[42px] -mr-1 -mt-1 flex items-center justify-center rounded-xl bg-[#F2ECFA] dark:bg-[#241E42] text-[#3B3258] dark:text-[#E5DFFF] hover:bg-[#E7DEF6] dark:hover:bg-[#2F2754] transition-colors shrink-0 cursor-pointer"
                 >
                   <X className="w-5 h-5" />
@@ -84,11 +87,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                       01
                     </span>
                     <span>
-                      Appuyez sur le bouton{' '}
+                      {tr('Appuyez sur le bouton', 'Tap the')}{' '}
                       <strong className="text-[#1A1330] dark:text-white inline-flex items-center gap-1">
-                        Partager <Share className="w-3.5 h-3.5 inline" />
+                        {tr('Partager', 'Share')} <Share className="w-3.5 h-3.5 inline" />
                       </strong>{' '}
-                      dans la barre Safari.
+                      {tr('dans la barre Safari.', 'button in the Safari toolbar.')}
                     </span>
                   </li>
                   <li className="flex items-start gap-3">
@@ -96,9 +99,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                       02
                     </span>
                     <span>
-                      Faites défiler vers le bas puis touchez{' '}
+                      {tr('Faites défiler vers le bas puis touchez', 'Scroll down and tap')}{' '}
                       <strong className="text-[#1A1330] dark:text-white">
-                        Sur l’écran d’accueil
+                        {tr('Sur l’écran d’accueil', 'Add to Home Screen')}
                       </strong>
                       .
                     </span>
@@ -108,8 +111,11 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                       03
                     </span>
                     <span>
-                      Validez avec{' '}
-                      <strong className="text-[#1A1330] dark:text-white">Ajouter</strong>.
+                      {tr('Validez avec', 'Confirm with')}{' '}
+                      <strong className="text-[#1A1330] dark:text-white">
+                        {tr('Ajouter', 'Add')}
+                      </strong>
+                      .
                     </span>
                   </li>
                 </ol>
@@ -120,7 +126,10 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                       01
                     </span>
                     <span>
-                      Cliquez sur l’icône d’installation dans la barre d’adresse de votre navigateur (Chrome, Edge, Brave).
+                      {tr(
+                        'Cliquez sur l’icône d’installation dans la barre d’adresse de votre navigateur (Chrome, Edge, Brave).',
+                        'Click the install icon in your browser address bar (Chrome, Edge, Brave).'
+                      )}
                     </span>
                   </li>
                   <li className="flex items-start gap-3">
@@ -128,9 +137,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
                       02
                     </span>
                     <span>
-                      Sélectionnez{' '}
+                      {tr('Sélectionnez', 'Select')}{' '}
                       <strong className="text-[#1A1330] dark:text-white">
-                        Installer ChronoBingo
+                        {tr('Installer ChronoBingo', 'Install ChronoBingo')}
                       </strong>
                       .
                     </span>
@@ -141,9 +150,9 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
               <button
                 type="button"
                 onClick={() => setShowGuide(false)}
-                className="mt-5 w-full min-h-[42px] sm:min-h-[46px] rounded-xl sm:rounded-2xl bg-[#059669] hover:bg-[#047857] text-white font-display font-bold text-sm sm:text-base transition-colors cursor-pointer active:scale-[0.98]"
+                className="mt-5 w-full min-h-[44px] sm:min-h-[46px] rounded-xl sm:rounded-2xl bg-[#047857] hover:bg-[#065F46] text-white font-display font-bold text-sm sm:text-base transition-colors cursor-pointer active:scale-[0.98]"
               >
-                C’est noté !
+                {tr('C’est noté !', 'Got it!')}
               </button>
             </div>
           </div>,
@@ -151,12 +160,18 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
         )
       : null;
 
+  const buttonLabel = isInstallable
+    ? tr("Installer l'app", 'Install app')
+    : isIOS
+      ? tr('Installer sur iOS', 'Install on iOS')
+      : tr('Installer en PWA', 'Install PWA');
+
   return (
     <>
       <button
         type="button"
         onClick={handleClick}
-        aria-label={isInstallable ? "Installer l'app" : isIOS ? 'Installer sur iOS' : 'Installer en PWA'}
+        aria-label={buttonLabel}
         className={
           variant === 'header'
             ? 'h-9 min-w-[36px] sm:h-10 sm:min-w-[40px] inline-flex items-center justify-center gap-2 rounded-xl border border-[#6366F1]/25 dark:border-white/15 bg-[#FFFDFA] dark:bg-[#1E1938] hover:bg-[#F1EBFC] dark:hover:bg-[#29224D] px-2.5 sm:px-3.5 text-xs font-semibold text-[#1A1330] dark:text-[#FAF7FF] transition-colors whitespace-nowrap shrink-0 cursor-pointer'
@@ -169,7 +184,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({
           <Download className="w-4 h-4 text-[#10B981] shrink-0" />
         )}
         <span className={variant === 'header' ? 'hidden sm:inline' : ''}>
-          {isInstallable ? "Installer l'app" : isIOS ? 'Installer sur iOS' : 'Installer en PWA'}
+          {buttonLabel}
         </span>
       </button>
 

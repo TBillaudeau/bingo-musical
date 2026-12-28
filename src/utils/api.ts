@@ -128,3 +128,39 @@ export async function fetchJsonSafe<T = Record<string, unknown>>(
     error: res.ok ? null : serverError || `Erreur serveur (${res.status}).`,
   };
 }
+
+/**
+ * Deezer signed preview URLs include an Akamai `hdnea=exp=<unix_sec>~...` token
+ * that expires after ~15 minutes. Detecting expiration proactively lets the
+ * player switch directly to `/api/deezer/preview/:id` without a stalled audio
+ * error during long multi-round sessions.
+ */
+export function isDeezerPreviewExpiringSoon(
+  previewUrl: string | undefined,
+  loadedAtMs?: number,
+  marginSec = 90
+): boolean {
+  if (!previewUrl || !/^https?:\/\//i.test(previewUrl)) return true;
+  const match = previewUrl.match(/[?&~]exp=(\d{9,11})\b/i);
+  if (match) {
+    const expSec = Number(match[1]);
+    if (Number.isFinite(expSec)) {
+      return expSec <= Date.now() / 1000 + marginSec;
+    }
+  }
+  if (typeof loadedAtMs === 'number' && Number.isFinite(loadedAtMs)) {
+    return Date.now() - loadedAtMs >= 12 * 60 * 1000;
+  }
+  return false;
+}
+
+export function getFreshPreviewUrl(
+  trackId: number,
+  previewUrl?: string,
+  loadedAtMs?: number
+): string {
+  if (isDeezerPreviewExpiringSoon(previewUrl, loadedAtMs)) {
+    return apiUrl(`/api/deezer/preview/${trackId}`);
+  }
+  return previewUrl!;
+}

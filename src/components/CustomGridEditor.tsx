@@ -16,6 +16,8 @@ import {
   X,
 } from 'lucide-react';
 import {useAudioPreview} from '../context/AudioPreviewContext.tsx';
+import {useI18n} from '../context/I18nContext.tsx';
+import {useAccessibleDialog} from '../hooks/useAccessibleDialog.ts';
 import type {BingoTrack, GridSize} from '../types/bingo.ts';
 import {fetchJsonSafe} from '../utils/api.ts';
 import {shuffleArray} from '../utils/bingoLogic.ts';
@@ -41,6 +43,7 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
   submitting = false,
 }) => {
   const {playingTrack, isPlaying, toggleTrack} = useAudioPreview();
+  const {tr, ts} = useI18n();
   const totalCells = gridSize * gridSize;
   const hasFreeCenter = gridSize === 5;
   const centerIndex = Math.floor(totalCells / 2);
@@ -58,6 +61,10 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
   const [searchResults, setSearchResults] = useState<BingoTrack[]>([]);
   const [searchError, setSearchError] = useState<string | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const dialogRef = useAccessibleDialog<HTMLDivElement>({
+    open: modalSlot !== null,
+    onClose: () => setModalSlot(null),
+  });
 
   useEffect(() => {
     if (modalSlot !== null && pickerTab === 'deezer') {
@@ -212,7 +219,7 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
         setSearchResults(Array.isArray(data.tracks) ? data.tracks : []);
       } catch (err) {
         if (err instanceof Error && err.name === 'AbortError') return;
-        setSearchError(err instanceof Error ? err.message : 'Recherche impossible.');
+        setSearchError(err instanceof Error ? ts(err.message) : tr('Recherche impossible.', 'Search failed.'));
       } finally {
         if (!controller.signal.aborted) {
           setSearching(false);
@@ -242,14 +249,17 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="font-display text-lg font-bold text-[#111318] dark:text-[#F5F4F0]">
-            Ma grille ({filledCount}/{requiredSlots})
+            {tr(`Ma grille (${filledCount}/${requiredSlots})`, `My card (${filledCount}/${requiredSlots})`)}
           </h3>
           <p className={`text-xs ${swapMode ? 'text-[#6366F1] dark:text-indigo-300' : 'text-[#5B606E] dark:text-[#9CA3AF]'}`}>
             {swapMode
               ? swapSource === null
-                ? 'Touchez la 1re case.'
-                : `Touchez la case à échanger avec #${swapSource + 1}.`
-              : 'Touchez une case pour choisir un titre.'}
+                ? tr('Touchez la 1re case.', 'Tap the 1st square.')
+                : tr(
+                    `Touchez la case à échanger avec #${swapSource + 1}.`,
+                    `Tap the square to swap with #${swapSource + 1}.`
+                  )
+              : tr('Touchez une case pour choisir un titre.', 'Tap a square to pick a track.')}
           </p>
         </div>
 
@@ -268,7 +278,7 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
             }`}
           >
             <ArrowLeftRight className="w-3.5 h-3.5" />
-            {swapMode ? 'Annuler échange' : 'Échanger 2 cases'}
+            {swapMode ? tr('Annuler échange', 'Cancel swap') : tr('Échanger 2 cases', 'Swap 2 squares')}
           </button>
 
           <button
@@ -278,7 +288,7 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
             className="min-h-[36px] sm:min-h-[40px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 rounded-xl bg-white dark:bg-[#1E212B] border border-black/10 dark:border-white/10 hover:border-black/25 dark:hover:border-white/25 text-xs font-semibold text-[#111318] dark:text-[#F5F4F0] disabled:opacity-40 transition-colors cursor-pointer"
           >
             <Shuffle className="w-3.5 h-3.5" />
-            Mélanger
+            {tr('Mélanger', 'Shuffle')}
           </button>
 
           {!isComplete && (poolTracks.length > 0 || searchResults.length > 0) && (
@@ -288,7 +298,7 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
               className="min-h-[36px] sm:min-h-[40px] inline-flex items-center gap-1.5 px-2.5 sm:px-3 rounded-xl bg-[#6366F1] hover:bg-[#4F46E5] text-xs font-semibold text-white transition-colors cursor-pointer"
             >
               <Wand2 className="w-3.5 h-3.5" />
-              Compléter
+              {tr('Compléter', 'Auto-fill')}
             </button>
           )}
         </div>
@@ -307,7 +317,7 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
                   <div className="absolute inset-0 flex flex-col items-center justify-center p-1 text-center">
                     <Sparkles className="w-4 h-4 sm:w-5 sm:h-5 text-[#6366F1] dark:text-indigo-400 mb-0.5" />
                     <span className="font-display text-[10px] sm:text-xs font-bold text-indigo-800 dark:text-indigo-300">
-                      JOKER
+                      {tr('JOKER', 'FREE')}
                     </span>
                   </div>
                 </div>
@@ -337,8 +347,14 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
                 }}
                 aria-label={
                   track
-                    ? `Case ${idx + 1} : ${track.titleShort} par ${track.artist}`
-                    : `Case ${idx + 1} vide, cliquer pour choisir un titre`
+                    ? tr(
+                        `Case ${idx + 1} : ${track.titleShort} par ${track.artist}`,
+                        `Square ${idx + 1}: ${track.titleShort} by ${track.artist}`
+                      )
+                    : tr(
+                        `Case ${idx + 1} vide, cliquer pour choisir un titre`,
+                        `Square ${idx + 1} empty, click to pick a track`
+                      )
                 }
                 className={`group relative w-full aspect-square overflow-hidden rounded-xl sm:rounded-2xl border-2 transition-all cursor-pointer select-none ${
                   isSwapOrigin
@@ -381,8 +397,8 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
                         }}
                         aria-label={
                           isTrackPlaying
-                            ? `Pause ${track.titleShort}`
-                            : `Écouter ${track.titleShort}`
+                            ? tr(`Pause ${track.titleShort}`, `Pause ${track.titleShort}`)
+                            : tr(`Écouter ${track.titleShort}`, `Play ${track.titleShort}`)
                         }
                         className={`h-5 w-5 sm:h-6 sm:w-6 rounded-full flex items-center justify-center transition-colors shadow-sm cursor-pointer ${
                           isTrackPlaying
@@ -400,7 +416,7 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
                       <button
                         type="button"
                         onClick={(e) => clearSlot(idx, e)}
-                        aria-label={`Vider la case ${idx + 1}`}
+                        aria-label={tr(`Vider la case ${idx + 1}`, `Clear square ${idx + 1}`)}
                         className="h-5 w-5 sm:h-6 sm:w-6 rounded-full bg-black/55 hover:bg-red-600 text-white flex items-center justify-center transition-colors cursor-pointer"
                       >
                         <X className="w-2.5 h-2.5 sm:w-3 sm:h-3" />
@@ -470,7 +486,9 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
         typeof document !== 'undefined' &&
         createPortal(
           <div
-            className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-[#0B0818]/75 backdrop-blur-xs p-0 sm:p-4"
+            ref={dialogRef}
+            tabIndex={-1}
+            className="fixed inset-0 z-[100] flex items-end sm:items-center justify-center bg-[#0B0818]/75 backdrop-blur-xs p-0 sm:p-4 outline-none"
             role="dialog"
             aria-modal="true"
             aria-labelledby="song-picker-title"
@@ -490,13 +508,13 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
                   id="song-picker-title"
                   className="font-display text-base sm:text-lg font-bold text-[#111318] dark:text-[#F5F4F0] truncate"
                 >
-                  Case #{modalSlot + 1}
+                  {tr(`Case #${modalSlot + 1}`, `Square #${modalSlot + 1}`)}
                 </h4>
               </div>
               <button
                 type="button"
                 onClick={() => setModalSlot(null)}
-                aria-label="Fermer"
+                aria-label={tr('Fermer', 'Close')}
                 className="min-h-[42px] min-w-[42px] rounded-xl bg-[#F4F5F7] dark:bg-[#232734] text-[#111318] dark:text-[#F5F4F0] flex items-center justify-center shrink-0 cursor-pointer"
               >
                 <X className="w-5 h-5" />
@@ -515,7 +533,7 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
                   />
                   <div className="min-w-0">
                     <p className="text-[11px] text-[#5B606E] dark:text-[#9CA3AF]">
-                      Actuel
+                      {tr('Actuel', 'Current')}
                     </p>
                     <p className="text-xs font-semibold text-[#111318] dark:text-[#F5F4F0] truncate">
                       {currentModalTrack.titleShort} — {currentModalTrack.artist}
@@ -531,7 +549,7 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
                   className="min-h-[36px] px-3 rounded-lg bg-red-50 dark:bg-red-500/15 text-red-700 dark:text-red-300 text-xs font-semibold inline-flex items-center gap-1 shrink-0 cursor-pointer"
                 >
                   <Trash2 className="w-3.5 h-3.5" />
-                  Retirer
+                  {tr('Retirer', 'Remove')}
                 </button>
               </div>
             )}
@@ -550,7 +568,7 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
                       : 'text-[#5B606E] dark:text-[#9CA3AF]'
                   }`}
                 >
-                  Recherche Deezer
+                  {tr('Recherche Deezer', 'Deezer Search')}
                 </button>
                 {poolTracks.length > 0 && (
                   <button
@@ -562,7 +580,7 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
                         : 'text-[#5B606E] dark:text-[#9CA3AF]'
                     }`}
                   >
-                    Sélection ({poolTracks.length})
+                    {tr(`Sélection (${poolTracks.length})`, `Selection (${poolTracks.length})`)}
                   </button>
                 )}
               </div>
@@ -575,8 +593,12 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
                     type="text"
                     value={query}
                     onChange={(e) => setQuery(e.target.value)}
-                    placeholder="Titre ou artiste sur Deezer…"
-                    className="w-full min-h-[44px] pl-9 pr-10 rounded-xl bg-[#F4F5F7] dark:bg-[#101218] border border-black/10 dark:border-white/10 text-sm text-[#111318] dark:text-[#F5F4F0] placeholder:text-[#6B7280] focus:outline-none focus:border-[#10B981]"
+                    aria-label={tr(
+                      'Rechercher un titre ou un artiste sur Deezer',
+                      'Search a track or artist on Deezer'
+                    )}
+                    placeholder={tr('Titre ou artiste sur Deezer…', 'Track or artist on Deezer…')}
+                    className="w-full min-h-[44px] pl-9 pr-10 rounded-xl bg-[#F4F5F7] dark:bg-[#101218] border border-black/15 dark:border-white/15 text-sm text-[#111318] dark:text-[#F5F4F0] placeholder:text-[#525866] dark:placeholder:text-[#9CA3AF] focus-visible:ring-2 focus-visible:ring-[#10B981] focus:border-[#047857]"
                   />
                   {searching ? (
                     <Loader2 className="w-4 h-4 text-[#10B981] animate-spin absolute right-3 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -584,10 +606,10 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
                     <button
                       type="button"
                       onClick={() => setQuery('')}
-                      aria-label="Effacer la recherche"
-                      className="h-7 w-7 rounded-lg flex items-center justify-center text-[#6B7280] hover:text-[#111318] dark:hover:text-white absolute right-1.5 top-1/2 -translate-y-1/2 cursor-pointer"
+                      aria-label={tr('Effacer la recherche', 'Clear search')}
+                      className="h-9 w-9 rounded-lg flex items-center justify-center text-[#525866] dark:text-[#9CA3AF] hover:text-[#111318] dark:hover:text-white absolute right-1 top-1/2 -translate-y-1/2 cursor-pointer"
                     >
-                      <X className="w-4 h-4" />
+                      <X className="w-4 h-4" aria-hidden="true" />
                     </button>
                   ) : null}
                 </div>
@@ -603,8 +625,8 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
               {activeList.length === 0 ? (
                 <p className="py-10 text-center text-xs text-[#5B606E] dark:text-[#9CA3AF]">
                   {pickerTab === 'deezer'
-                    ? 'Recherchez un titre ou un artiste.'
-                    : 'Aucun titre disponible.'}
+                    ? tr('Recherchez un titre ou un artiste.', 'Search for a track or artist.')
+                    : tr('Aucun titre disponible.', 'No tracks available.')}
                 </p>
               ) : (
                 <ul className="divide-y divide-black/5 dark:divide-white/5">
@@ -647,7 +669,11 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
                                 : 'bg-[#111318] dark:bg-[#F5F4F0] hover:bg-[#059669] dark:hover:bg-[#10B981] text-white dark:text-[#111318] dark:hover:text-white'
                           }`}
                         >
-                          {isHere ? 'Actuel' : placedElsewhere ? 'Déjà pris' : 'Choisir'}
+                          {isHere
+                            ? tr('Actuel', 'Current')
+                            : placedElsewhere
+                              ? tr('Déjà pris', 'Already used')
+                              : tr('Choisir', 'Pick')}
                         </button>
                       </li>
                     );
