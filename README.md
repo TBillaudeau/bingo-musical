@@ -58,26 +58,24 @@ L'app s'appuie sur les extraits gratuits de **Deezer** pour les morceaux et sur 
 
 ## Aperçu
 
-> Pour afficher vos vraies captures d'écran ici, ajoutez `home.png`, `room.png` et `karaoke.png` dans `docs/screenshots/` puis décommentez le tableau ci-dessous.
-
-<!--
 <table>
   <tr>
-    <td align="center" width="33%">
-      <img src="docs/screenshots/home.png" alt="Écran d'accueil ChronoBingo" />
-      <br /><sub><strong>Accueil & platine</strong></sub>
+    <td align="center" colspan="2">
+      <img src="docs/screenshots/home.jpg" alt="Écran d'accueil ChronoBingo avec platine vinyle et tendances Deezer" width="100%" />
+      <br /><sub><strong>Accueil, platine et tendances Deezer</strong></sub>
     </td>
-    <td align="center" width="33%">
-      <img src="docs/screenshots/room.png" alt="Salon Bingo multijoueur" />
-      <br /><sub><strong>Grille & salon en direct</strong></sub>
+  </tr>
+  <tr>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/room.jpg" alt="Salon Bingo musical avec lecteur DJ, grille 4x4 et classement en direct" width="100%" />
+      <br /><sub><strong>Lecteur DJ, grille Bingo et classement en direct</strong></sub>
     </td>
-    <td align="center" width="33%">
-      <img src="docs/screenshots/karaoke.png" alt="Mode Karaoké plein écran" />
-      <br /><sub><strong>Mode Karaoké & TV</strong></sub>
+    <td align="center" width="50%">
+      <img src="docs/screenshots/karaoke.jpg" alt="Mode Karaoké avec paroles synchronisées et recherche LRCLIB" width="100%" />
+      <br /><sub><strong>Mode Karaoké avec paroles synchronisées</strong></sub>
     </td>
   </tr>
 </table>
--->
 
 ## Structure du projet
 
