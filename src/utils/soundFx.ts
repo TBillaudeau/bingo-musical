@@ -72,7 +72,6 @@ function playTone(
     osc.stop(now + duration + 0.02);
     scheduleIdleSuspend((delay + duration) * 1000 + 2500);
   } catch {
-    // Ignore audio context errors on restricted devices
   }
 }
 

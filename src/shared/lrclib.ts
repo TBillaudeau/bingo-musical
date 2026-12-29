@@ -133,7 +133,6 @@ export async function searchLrclibLyrics(rawQuery: string): Promise<LyricsTrackR
         `${normalizeForCompare(r.trackName)}::${normalizeForCompare(r.artistName)}` === dedupeKey
     );
     if (existingIdx >= 0) {
-      // Upgrade an unsynced duplicate with a synced version if found
       if (!results[existingIdx].hasSynced && clean.hasSynced) {
         results[existingIdx] = clean;
       }
@@ -202,7 +201,6 @@ export async function getLrclibLyrics(
       ? Math.round(rawDuration)
       : undefined;
 
-  // 1. Try exact match when artist + duration are provided
   if (artist && duration) {
     try {
       const exactParams = new URLSearchParams({
@@ -214,7 +212,6 @@ export async function getLrclibLyrics(
       if (exact && exact.hasSynced) {
         return exact;
       }
-      // If exact exists with plain lyrics only, keep it as fallback while checking search for synced
       const searchParams = new URLSearchParams({
         track_name: stripTrackDecorations(track) || track,
         artist_name: artist,
@@ -237,11 +234,9 @@ export async function getLrclibLyrics(
       }
       if (exact) return exact;
     } catch {
-      // Fall through to broader search
     }
   }
 
-  // 2. Structured track + artist search
   const cleanedTrack = stripTrackDecorations(track) || track;
   const normTrack = normalizeForCompare(cleanedTrack);
   const normArtist = normalizeForCompare(artist);

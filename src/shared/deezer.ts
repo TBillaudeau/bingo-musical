@@ -196,7 +196,6 @@ export async function fetchTracksForPreset(
         collected = deduplicateTracks(collected);
         if (collected.length >= 45) break;
       } catch {
-        // Try next candidate playlist
       }
     }
   }
@@ -212,7 +211,6 @@ export async function fetchTracksForPreset(
         if (normalized) collected.push(normalized);
       }
     } catch {
-      // Keep already collected tracks
     }
   }
 
@@ -362,7 +360,6 @@ export async function fetchDeezerPreviewAudio(
     return {ok: false, status: 404, error: 'Aucun extrait disponible pour ce titre.'};
   }
 
-  // Strict hostname allowlist: official Deezer CDN over HTTPS only
   let currentUrl = parseAllowedDzcdnAudioUrl(previewUrl);
   if (!currentUrl) {
     return {ok: false, status: 502, error: 'Source audio non autorisée.'};

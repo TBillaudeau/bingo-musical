@@ -22,7 +22,6 @@ function readSavedLanguage(): AppLanguage | null {
     const saved = localStorage.getItem(LANG_STORAGE_KEY);
     if (saved === 'fr' || saved === 'en') return saved;
   } catch {
-    // Ignore storage access errors
   }
   return null;
 }
@@ -267,14 +266,12 @@ export function translateServerMessage(text: string, lang: AppLanguage): string 
   if (lang === 'fr' || !text) return text;
   if (EXACT_SERVER_TRANSLATIONS_EN[text]) return EXACT_SERVER_TRANSLATIONS_EN[text];
 
-  // Handle anti-spam cooldown suffix on claim detail strings
   const antiSpamSuffix = ' (Anti-spam : pause de 15s.)';
   if (text.endsWith(antiSpamSuffix)) {
     const base = text.slice(0, -antiSpamSuffix.length);
     return `${translateServerMessage(base, lang)} (Anti-spam: 15s cooldown.)`;
   }
 
-  // Dynamic patterns from roomEngine / server / worker
   let m = text.match(/^Il faut au moins (\d+) extraits jouables pour une grille (\d+)×(\d+) \(seulement (\d+) trouvés\)\.$/);
   if (m) return `At least ${m[1]} playable previews are needed for a ${m[2]}×${m[3]} card (only ${m[4]} found).`;
 
@@ -462,7 +459,6 @@ export const I18nProvider: React.FC<{children: React.ReactNode}> = ({children}) 
     try {
       localStorage.setItem(LANG_STORAGE_KEY, next);
     } catch {
-      // Ignore storage restrictions
     }
   }, []);
 
@@ -473,7 +469,6 @@ export const I18nProvider: React.FC<{children: React.ReactNode}> = ({children}) 
       try {
         localStorage.setItem(LANG_STORAGE_KEY, next);
       } catch {
-        // Ignore storage restrictions
       }
       return next;
     });

@@ -88,7 +88,6 @@ async function withEdgeCache(
     return response;
   }
 
-  // Buffer bytes once so cache.put never shares a tee'd ReadableStream with the client response
   try {
     const rawBytes = await response.arrayBuffer();
     const clientHeaders = new Headers(response.headers);
@@ -99,7 +98,6 @@ async function withEdgeCache(
     });
 
     const cacheHeaders = new Headers(response.headers);
-    // Cloudflare Cache API rejects Vary (except Accept-Encoding) and Set-Cookie
     cacheHeaders.delete('Access-Control-Allow-Origin');
     cacheHeaders.delete('Access-Control-Allow-Methods');
     cacheHeaders.delete('Access-Control-Allow-Headers');
@@ -234,12 +232,10 @@ async function handleApiRequest(
   const url = new URL(request.url);
   const pathname = url.pathname;
 
-  // GET /api/health
   if (request.method === 'GET' && pathname === '/api/health') {
     return jsonResponse({ok: true, runtime: 'cloudflare-workers'}, 200, cors);
   }
 
-  // GET /api/deezer/curated
   if (request.method === 'GET' && pathname === '/api/deezer/curated') {
     return withEdgeCache(request, ctx, cors, async () =>
       jsonResponse(
@@ -250,7 +246,6 @@ async function handleApiRequest(
     );
   }
 
-  // GET /api/deezer/trending
   if (request.method === 'GET' && pathname === '/api/deezer/trending') {
     return withEdgeCache(request, ctx, cors, async () => {
       try {
@@ -270,7 +265,6 @@ async function handleApiRequest(
     });
   }
 
-  // GET /api/deezer/preset/:presetId
   const presetMatch = pathname.match(/^\/api\/deezer\/preset\/([a-z0-9-]{2,40})$/);
   if (request.method === 'GET' && presetMatch) {
     const presetId = presetMatch[1];
@@ -312,7 +306,6 @@ async function handleApiRequest(
     });
   }
 
-  // GET /api/deezer/search?q=...&type=playlist|track|artist
   if (request.method === 'GET' && pathname === '/api/deezer/search') {
     const rawQ = String(url.searchParams.get('q') || '').trim().slice(0, 80);
     const rawType = String(url.searchParams.get('type') || 'playlist');
@@ -348,7 +341,6 @@ async function handleApiRequest(
     });
   }
 
-  // GET /api/deezer/playlist/:id
   const playlistMatch = pathname.match(/^\/api\/deezer\/playlist\/(\d{1,15})$/);
   if (request.method === 'GET' && playlistMatch) {
     const id = playlistMatch[1];
@@ -370,7 +362,6 @@ async function handleApiRequest(
     });
   }
 
-  // GET /api/deezer/artist/:id/top
   const artistMatch = pathname.match(/^\/api\/deezer\/artist\/(\d{1,15})\/top$/);
   if (request.method === 'GET' && artistMatch) {
     const id = artistMatch[1];
@@ -392,7 +383,6 @@ async function handleApiRequest(
     });
   }
 
-  // GET /api/deezer/preview/:trackId
   const previewMatch = pathname.match(/^\/api\/deezer\/preview\/(\d{1,15})$/);
   if (request.method === 'GET' && previewMatch) {
     const trackId = previewMatch[1];
@@ -428,7 +418,6 @@ async function handleApiRequest(
     });
   }
 
-  // GET /api/deezer/cover?url=...
   if (request.method === 'GET' && pathname === '/api/deezer/cover') {
     const rawCoverUrl = String(url.searchParams.get('url') || '').trim();
     return withEdgeCache(request, ctx, cors, async () => {
@@ -452,7 +441,6 @@ async function handleApiRequest(
     });
   }
 
-  // POST /api/deezer/refresh-tracks
   if (request.method === 'POST' && pathname === '/api/deezer/refresh-tracks') {
     if (isWorkerRateLimited(getClientIp(request), 'refresh', 30)) {
       return jsonResponse(
@@ -495,7 +483,6 @@ async function handleApiRequest(
     }
   }
 
-  // GET /api/lyrics/search?q=...
   if (request.method === 'GET' && pathname === '/api/lyrics/search') {
     const rawQ = String(url.searchParams.get('q') || '').trim().slice(0, 100);
     if (rawQ.length < 2) {
@@ -531,7 +518,6 @@ async function handleApiRequest(
     });
   }
 
-  // GET /api/lyrics/get?track=...&artist=...&duration=...
   if (request.method === 'GET' && pathname === '/api/lyrics/get') {
     const rawTrack = String(url.searchParams.get('track') || '').trim().slice(0, 120);
     const rawArtist = String(url.searchParams.get('artist') || '').trim().slice(0, 120);
@@ -571,7 +557,6 @@ async function handleApiRequest(
     });
   }
 
-  // POST /api/ambient/identify
   if (request.method === 'POST' && pathname === '/api/ambient/identify') {
     const clientIp = getClientIp(request);
     if (isWorkerRateLimited(clientIp, 'ambient', 24)) {
@@ -703,7 +688,6 @@ async function handleApiRequest(
     }
   }
 
-  // GET /api/rooms/:code
   const roomMatch = pathname.match(/^\/api\/rooms\/([a-zA-Z0-9]{4})$/);
   if (request.method === 'GET' && roomMatch) {
     if (!env.BINGO_ROOMS) {
@@ -768,7 +752,6 @@ async function handleWebSocketUpgrade(request: Request, env: WorkerEnv): Promise
 
   let roomCode = (url.searchParams.get('room') || '').toUpperCase().trim();
   if (!/^[A-Z0-9]{4}$/.test(roomCode)) {
-    // Allocate a random 4-char code (1,048,576 combinations) without waking an extra probe DO
     roomCode = generateRoomCode();
   }
 

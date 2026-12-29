@@ -24,7 +24,6 @@ const AudioPreviewContext = createContext<AudioPreviewContextValue>({
   stopPreview: () => {},
 });
 
-// Separate high-frequency progress context so only active cover progress bars re-render on timeupdate
 const AudioPreviewProgressContext = createContext<number>(0);
 
 function getProxyPreviewUrl(trackId: number): string {
@@ -94,7 +93,6 @@ export const AudioPreviewProvider: React.FC<{children: React.ReactNode}> = ({
       try {
         audio.currentTime = 0;
       } catch {
-        // Ignore if metadata is not loaded yet
       }
     }
     playingTrackRef.current = null;

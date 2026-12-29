@@ -63,6 +63,8 @@ interface LyricTheme {
   nextLineClass: string;
   blankClass: string;
   bgClass: string;
+  fadeTopClass: string;
+  fadeBottomClass: string;
   accentDot: string;
 }
 
@@ -78,6 +80,8 @@ const LYRIC_THEMES: Record<LyricThemeId, LyricTheme> = {
     nextLineClass: 'text-emerald-100/70',
     blankClass: 'border-[#FDE047] bg-[#FDE047]/15 text-[#FDE047]',
     bgClass: 'from-[#090B1A] via-[#0F152B] to-[#081A1E]',
+    fadeTopClass: 'from-[#090B1A]',
+    fadeBottomClass: 'from-[#081A1E]',
     accentDot: '#34D399',
   },
   roseAmber: {
@@ -91,6 +95,8 @@ const LYRIC_THEMES: Record<LyricThemeId, LyricTheme> = {
     nextLineClass: 'text-rose-100/70',
     blankClass: 'border-[#FBBF24] bg-[#FBBF24]/15 text-[#FBBF24]',
     bgClass: 'from-[#160918] via-[#210E22] to-[#1A1014]',
+    fadeTopClass: 'from-[#160918]',
+    fadeBottomClass: 'from-[#1A1014]',
     accentDot: '#FB7185',
   },
   cyanViolet: {
@@ -104,6 +110,8 @@ const LYRIC_THEMES: Record<LyricThemeId, LyricTheme> = {
     nextLineClass: 'text-sky-100/70',
     blankClass: 'border-[#38BDF8] bg-[#38BDF8]/15 text-[#38BDF8]',
     bgClass: 'from-[#090B1E] via-[#131032] to-[#0B1829]',
+    fadeTopClass: 'from-[#090B1E]',
+    fadeBottomClass: 'from-[#0B1829]',
     accentDot: '#38BDF8',
   },
 };
@@ -134,7 +142,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
   const {tr, ts} = useI18n();
   const {playingTrack, isPlaying: isPreviewPlaying, toggleTrack, stopPreview} = useAudioPreview();
 
-  // Stage / playback state
   const [currentSong, setCurrentSong] = useState<KaraokeQueueItem | null>(null);
   const [loadingSong, setLoadingSong] = useState(false);
   const [songError, setSongError] = useState<string | null>(null);
@@ -151,7 +158,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
   const [isNativeFs, setIsNativeFs] = useState(false);
   const [tvControlsVisible, setTvControlsVisible] = useState(true);
 
-  // Queue & Sidebar state
   const [queue, setQueue] = useState<KaraokeQueueItem[]>(() => loadKaraokeQueue());
   const [singerName, setSingerName] = useState('');
   const [sideTab, setSideTab] = useState<SideTab>('search');
@@ -182,14 +188,18 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
 
   const lyricTheme = LYRIC_THEMES[lyricThemeId];
 
-  // Keep screen awake while singing or in Fullscreen TV mode
   useWakeLock(isPlaying || isTvMode);
 
   useEffect(() => {
     saveKaraokeQueue(queue);
   }, [queue]);
 
-  // Auto-hide minimalist TV chrome while playing; wake immediately on tap/mouse move
+  useEffect(() => {
+    return () => {
+      stopPreview();
+    };
+  }, [stopPreview]);
+
   const wakeTvControls = useCallback(() => {
     setTvControlsVisible(true);
     if (tvFadeTimerRef.current) {
@@ -229,7 +239,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
     };
   }, [isTvMode, isPlaying, wakeTvControls]);
 
-  // Derived parsed lyrics
   const lrcLines = useMemo(
     () => (currentSong?.lyrics?.hasSynced ? parseLrc(currentSong.lyrics.syncedLyrics) : []),
     [currentSong?.lyrics]
@@ -270,19 +279,16 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
     return idx;
   }, [isSynced, lrcLines, effectiveTime]);
 
-  // Real-time progress (0 -> 1) across the currently active synced lyric line for progressive color fill
   const activeLineProgress = useMemo(() => {
     if (!isSynced || activeLineIndex < 0) return 0;
     const current = lrcLines[activeLineIndex];
     const next = lrcLines[activeLineIndex + 1];
     const rawSpan = next ? next.timeSec - current.timeSec : 4.5;
-    // Clamp span so very long instrumental gaps don't crawl across a short lyric line
     const lyricDuration = Math.min(Math.max(rawSpan * 0.9, 1.3), 7.5);
     const intoLine = effectiveTime - current.timeSec;
     return Math.max(0, Math.min(1, intoLine / lyricDuration));
   }, [isSynced, lrcLines, activeLineIndex, effectiveTime]);
 
-  // Countdown dots before the very first lyric line starts (when intro > 1.5s)
   const introCountdownSec = useMemo(() => {
     if (!isSynced || activeLineIndex >= 0 || lrcLines.length === 0) return null;
     const remaining = lrcLines[0].timeSec - effectiveTime;
@@ -290,8 +296,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
     return remaining;
   }, [isSynced, activeLineIndex, lrcLines, effectiveTime]);
 
-  // Wall-clock anchored & throttled (~22fps) clock for synced LRC (low battery + survives app switch to Spotify/YouTube)
-  // and zero-rerender DOM auto-scroll for plain unsynced lyrics
   useEffect(() => {
     if (!isPlaying || !currentSong) {
       lastFrameRef.current = null;
@@ -363,7 +367,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
     };
   }, [isPlaying, currentSong, isSynced, totalDuration, scrollSpeed]);
 
-  // Smoothly keep the active synced line centered inside the stage container (without scrolling outer page)
   useEffect(() => {
     if (!isSynced || activeLineIndex < 0) return;
     const container = stageScrollRef.current;
@@ -377,7 +380,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
     });
   }, [activeLineIndex, isSynced, isTvMode]);
 
-  // Track native fullscreen changes for TV mode
   useEffect(() => {
     const onFsChange = () => setIsNativeFs(Boolean(document.fullscreenElement));
     document.addEventListener('fullscreenchange', onFsChange);
@@ -407,7 +409,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
     }
   };
 
-  // Optional background enrichment: fetch matching Deezer cover & 30s melody preview for searched LRCLIB songs
   const enrichWithDeezerPreview = useCallback(
     async (requestId: number, trackName: string, artistName: string) => {
       try {
@@ -429,7 +430,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
           };
         });
       } catch {
-        // Silent optional enrichment
       }
     },
     []
@@ -631,10 +631,29 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
     }
   };
 
+  const togglePlayLyrics = useCallback(() => {
+    if (!currentSong?.lyrics || currentSong.lyrics.instrumental) return;
+    setIsPlaying((prev) => {
+      if (prev) return false;
+      stopPreview();
+      if (isSynced) {
+        if (elapsedRef.current >= totalDuration - 0.1) {
+          seekTo(0);
+        }
+      } else if (stageScrollRef.current) {
+        const el = stageScrollRef.current;
+        if (el.scrollTop + el.clientHeight >= el.scrollHeight - 4) {
+          el.scrollTop = 0;
+        }
+      }
+      return true;
+    });
+  }, [currentSong, isSynced, seekTo, stopPreview, totalDuration]);
+
   const handleToggleMelodyPreview = () => {
     if (!currentSong?.preview) return;
     const previewTrack: BingoTrack = {
-      id: currentSong.deezerId || currentSong.lrclibId || 1,
+      id: currentSong.deezerId || 0,
       title: currentSong.trackName,
       titleShort: currentSong.trackName,
       artist: currentSong.artistName,
@@ -656,7 +675,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
     });
   };
 
-  // Keyboard shortcuts (Space = Play/Pause, Arrows = Sync nudge, R = Reveal)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -673,7 +691,7 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
 
       if (e.code === 'Space') {
         e.preventDefault();
-        setIsPlaying((p) => !p);
+        togglePlayLyrics();
       } else if (e.key === 'ArrowLeft' && isSynced) {
         e.preventDefault();
         setSyncOffsetSec((v) => Math.max(-15, Math.round((v - 0.5) * 10) / 10));
@@ -692,7 +710,7 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
 
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [currentSong, isSynced, blanksMode, activeLineIndex]);
+  }, [currentSong, isSynced, blanksMode, activeLineIndex, togglePlayLyrics]);
 
   const externalLinks = useMemo(
     () =>
@@ -717,7 +735,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
   const progressPct =
     totalDuration > 0 ? Math.min(100, (elapsedSec / totalDuration) * 100) : 0;
 
-  // Dynamic typography sizing for stage lyrics
   const activeLineSizeClass = isTvMode
     ? fontScale === 'lg'
       ? 'text-4xl sm:text-6xl lg:text-[4.25rem]'
@@ -742,11 +759,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
         ? 'text-sm sm:text-base'
         : 'text-base sm:text-lg';
 
-  /**
-   * Renders a lyric line with true multi-line progressive word-by-word karaoke coloring!
-   * Each word fills smoothly left-to-right from `sungStart` -> `sungEnd` as the song progresses,
-   * while remaining compatible with "Paroles à trous" (Fill-in-the-blanks).
-   */
   const renderLineContent = (
     text: string,
     idx: number,
@@ -787,7 +799,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
       );
     }
 
-    // Active synced line: smooth word-by-word karaoke sweep across multiple wrapped lines
     if (isActive && typeof sweepProgress === 'number') {
       const words = text.split(/(\s+)/);
       const totalChars = Math.max(
@@ -808,7 +819,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
         const wordColor = lerpHexColor(lyricTheme.sungStart, lyricTheme.sungEnd, wordMid);
 
         if (sweepProgress >= endRatio) {
-          // Fully sung word: vivid glowing karaoke color
           return (
             <span
               key={wIdx}
@@ -823,7 +833,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
         }
 
         if (sweepProgress <= startRatio) {
-          // Upcoming word on current line: crisp readable translucent white
           return (
             <span key={wIdx} className="text-white/55">
               {part}
@@ -831,7 +840,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
           );
         }
 
-        // Word currently being sung right now: exact letter-by-letter left-to-right color wipe!
         const localPct = Math.round(
           ((sweepProgress - startRatio) / Math.max(0.001, endRatio - startRatio)) * 100
         );
@@ -855,19 +863,17 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
     return text;
   };
 
-  // Shared Lyrics Viewport Body (used inside both Inline Stage and Clean TV Stage)
   const renderLyricsViewport = (tvLayout: boolean) => (
     <div className="relative flex-1 min-h-0 flex flex-col">
-      {/* Soft Cinema Fade Masks at top & bottom */}
       <div
         aria-hidden="true"
-        className={`pointer-events-none absolute inset-x-0 top-0 z-10 bg-gradient-to-b from-[#090B1A] to-transparent ${
+        className={`pointer-events-none absolute inset-x-0 top-0 z-10 bg-gradient-to-b ${lyricTheme.fadeTopClass} to-transparent ${
           tvLayout ? 'h-20 sm:h-28' : 'h-10 sm:h-12'
         }`}
       />
       <div
         aria-hidden="true"
-        className={`pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t from-[#090B1A] to-transparent ${
+        className={`pointer-events-none absolute inset-x-0 bottom-0 z-10 bg-gradient-to-t ${lyricTheme.fadeBottomClass} to-transparent ${
           tvLayout ? 'h-24 sm:h-32' : 'h-12 sm:h-14'
         }`}
       />
@@ -952,7 +958,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
               tvLayout ? 'max-w-5xl py-24 space-y-7 sm:space-y-9' : 'max-w-4xl py-16 space-y-5 sm:space-y-6'
             }`}
           >
-            {/* Intro Lead-in Countdown Indicator */}
             {introCountdownSec !== null && (
               <div className="flex flex-col items-center justify-center gap-2 pb-4">
                 <div className="flex items-center gap-2.5">
@@ -1065,14 +1070,12 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
     </div>
   );
 
-  // Full-Control Inline Stage (Desktop & Mobile)
   const inlineStage = (
     <div
       className={`flex flex-col bg-gradient-to-br ${lyricTheme.bgClass} text-[#FAF7FF] overflow-hidden rounded-3xl border border-white/15 shadow-xl min-h-[540px] lg:min-h-[640px]`}
     >
       <div className="h-1.5 w-full disco-ribbon shrink-0" aria-hidden="true" />
 
-      {/* Stage Top Header */}
       <div className="px-4 sm:px-6 py-3.5 border-b border-white/10 flex flex-wrap items-center justify-between gap-3 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           {currentSong?.cover ? (
@@ -1124,9 +1127,7 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
           </div>
         </div>
 
-        {/* Inline Stage Controls */}
         <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 shrink-0">
-          {/* Lyric Color Palette Swatches */}
           <div
             role="group"
             aria-label={tr('Couleur des paroles', 'Lyrics color theme')}
@@ -1152,7 +1153,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
             })}
           </div>
 
-          {/* Font Scale */}
           <div
             role="group"
             aria-label={tr('Taille du texte', 'Lyrics font size')}
@@ -1175,7 +1175,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
             ))}
           </div>
 
-          {/* Blanks Challenge Mode */}
           <button
             type="button"
             aria-pressed={blanksMode}
@@ -1223,10 +1222,8 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
         </div>
       </div>
 
-      {/* Main Scrollable Lyrics Stage */}
       {renderLyricsViewport(false)}
 
-      {/* Bottom Transport, Sync Nudge & Speaker Companion Dock */}
       {currentSong && (
         <div className="px-4 sm:px-6 py-4 border-t border-white/10 bg-[#070914]/85 space-y-3.5 shrink-0">
           {isSynced && (
@@ -1258,7 +1255,7 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
               <button
                 type="button"
                 disabled={!currentSong.lyrics || currentSong.lyrics.instrumental}
-                onClick={() => setIsPlaying((p) => !p)}
+                onClick={togglePlayLyrics}
                 className="min-h-[44px] px-5 rounded-xl bg-[#047857] hover:bg-[#065F46] disabled:opacity-40 text-white text-sm font-bold inline-flex items-center gap-2 cursor-pointer transition-colors whitespace-nowrap"
               >
                 {isPlaying ? (
@@ -1443,14 +1440,12 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
     </div>
   );
 
-  // Ultra-Clean Cinema TV Stage (90% pure lyrics + auto-hiding floating chrome)
   const tvStage = (
     <div
       onMouseMove={wakeTvControls}
       onPointerDown={wakeTvControls}
       className={`relative h-full w-full flex flex-col bg-gradient-to-br ${lyricTheme.bgClass} text-[#FAF7FF] overflow-hidden select-none`}
     >
-      {/* Minimal Floating Top Bar (auto-fades during playback) */}
       <header
         className={`absolute top-0 inset-x-0 z-20 px-5 sm:px-8 pt-4 pb-6 flex items-center justify-between gap-4 transition-opacity duration-300 ${
           tvControlsVisible ? 'opacity-100' : 'opacity-0 pointer-events-none'
@@ -1514,10 +1509,8 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
         </div>
       </header>
 
-      {/* Pure Full-Viewport Lyrics Stage */}
       {renderLyricsViewport(true)}
 
-      {/* Minimal Floating Bottom Transport Bar (auto-fades while playing) */}
       {currentSong && (
         <div
           className={`absolute bottom-5 inset-x-0 z-20 flex justify-center px-4 transition-opacity duration-300 ${
@@ -1528,7 +1521,7 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
             <button
               type="button"
               disabled={!currentSong.lyrics || currentSong.lyrics.instrumental}
-              onClick={() => setIsPlaying((p) => !p)}
+              onClick={togglePlayLyrics}
               aria-label={isPlaying ? tr('Pause', 'Pause') : tr('Lire', 'Play')}
               className="min-h-[42px] px-4 rounded-xl bg-[#047857] hover:bg-[#065F46] disabled:opacity-40 text-white text-xs sm:text-sm font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
@@ -1593,7 +1586,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
         </div>
       )}
 
-      {/* Razor-thin Progress Hairline at Very Bottom Edge of TV */}
       {currentSong && isSynced && (
         <div
           aria-hidden="true"
@@ -1613,7 +1605,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
 
   return (
     <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-6 sm:py-9 space-y-6">
-      {/* Page Header */}
       <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-3">
         <div>
           <h1 className="font-display text-3xl sm:text-4xl font-bold tracking-tight text-[#1A1330] dark:text-[#FAF7FF] text-balance">
@@ -1627,7 +1618,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
           </p>
         </div>
 
-        {/* Optional Singer Name Input */}
         <div className="flex items-center gap-2 shrink-0">
           <label
             htmlFor="karaoke-singer-input"
@@ -1647,9 +1637,7 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
         </div>
       </div>
 
-      {/* Main 12-Column Responsive Split */}
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 sm:gap-6 items-start">
-        {/* Left: Karaoke Stage */}
         <section ref={stageSectionRef} className="lg:col-span-8 min-w-0 scroll-mt-20">
           {!isTvMode ? (
             inlineStage
@@ -1670,9 +1658,7 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
           )}
         </section>
 
-        {/* Right: Catalog Search, Singer Queue & Saved Playlists */}
         <aside className="lg:col-span-4 disco-card rounded-3xl p-4 sm:p-5 space-y-4 min-w-0">
-          {/* Segmented Tabs */}
           <div
             role="tablist"
             aria-label={tr('Catalogue karaoké', 'Karaoke catalog')}
@@ -1705,7 +1691,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
             })}
           </div>
 
-          {/* TAB 1: Free LRCLIB Lyrics Search */}
           {sideTab === 'search' && (
             <div className="space-y-4">
               <form onSubmit={handleSearchSubmit} className="flex items-center gap-2">
@@ -1837,7 +1822,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
             </div>
           )}
 
-          {/* TAB 2: Party Singer Queue */}
           {sideTab === 'queue' && (
             <div className="space-y-3">
               {queue.length === 0 ? (
@@ -1926,7 +1910,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
             </div>
           )}
 
-          {/* TAB 3: Pick from Saved Playlists & Trending Deezer */}
           {sideTab === 'library' && (
             <div className="space-y-3">
               <select
@@ -2005,7 +1988,6 @@ export const KaraokeView: React.FC<KaraokeViewProps> = ({
         </aside>
       </div>
 
-      {/* Ultra-Clean Fullscreen TV Portal */}
       {isTvMode &&
         typeof document !== 'undefined' &&
         createPortal(

@@ -74,7 +74,6 @@ const RING_BUFFER_SECONDS = 7;
 const QUERY_WINDOW_SECONDS = 6;
 const MIN_QUERY_SECONDS = 3.2;
 const MIN_MANUAL_ANALYZE_MS = 2200;
-// Tuned for real phone & laptop microphones (even across a desk)
 const PEAK_RMS_THRESHOLD = 0.005;
 const FRAME_RMS_THRESHOLD = 0.0035;
 const MIN_SUSTAINED_RATIO = 0.2;
@@ -151,7 +150,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
     [card]
   );
 
-  // Latest props kept in refs so async callbacks never read stale values
   const cardRef = useRef<BingoCell[]>(card);
   const markedIndicesRef = useRef<number[]>(markedIndices);
   const onAutoMarkCellRef = useRef(onAutoMarkCell);
@@ -171,7 +169,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
     onAutoMarkCellRef.current = onAutoMarkCell;
   }, [onAutoMarkCell]);
 
-  // Persistent local Shazam-style acoustic fingerprint index for current card
   const fpIndexRef = useRef<AcousticFingerprintIndex>(new AcousticFingerprintIndex());
   const indexedSigRef = useRef<string>('');
 
@@ -183,7 +180,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
     indexedSigRef.current = cardSignature;
   }, [cardSignature]);
 
-  // Audio capture & loop lifecycle refs
   const activeRef = useRef(false);
   const manualForceRef = useRef(false);
   const streamRef = useRef<MediaStream | null>(null);
@@ -200,14 +196,12 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
   const abortRef = useRef<AbortController | null>(null);
   const indexAbortRef = useRef<AbortController | null>(null);
 
-  // Circular PCM ring buffer for local Shazam matching
   const ringBufferRef = useRef<Float32Array | null>(null);
   const ringWritePosRef = useRef<number>(0);
   const ringFilledRef = useRef<number>(0);
   const sampleRateRef = useRef<number>(44100);
   const lastLocalMatchAtRef = useRef<number>(0);
 
-  // Signal-level metrics
   const peakRmsRef = useRef<number>(0);
   const activeFramesRef = useRef<number>(0);
   const totalFramesRef = useRef<number>(0);
@@ -265,7 +259,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
             recorderRef.current.stop();
           }
         } catch {
-          // Ignore recorder stop errors
         }
         recorderRef.current = null;
       }
@@ -275,7 +268,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
           processorRef.current.onaudioprocess = null;
           processorRef.current.disconnect();
         } catch {
-          // Ignore
         }
         processorRef.current = null;
       }
@@ -284,7 +276,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
         try {
           muteGainRef.current.disconnect();
         } catch {
-          // Ignore
         }
         muteGainRef.current = null;
       }
@@ -315,7 +306,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
     [clearCycleTimers]
   );
 
-  // Clean up on unmount or when game ends
   useEffect(() => {
     return () => {
       stopListening(false);
@@ -400,10 +390,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
     return out;
   }, []);
 
-  /**
-   * Layer 1: Local Shazam-style acoustic matching (runs in ~15ms, 100% free, zero API calls).
-   * Returns true if a strong match was found and checked.
-   */
   const runLocalFingerprintCheck = useCallback((): boolean => {
     if (!activeRef.current || fpIndexRef.current.count === 0) return false;
 
@@ -426,7 +412,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
     const rawPcm = readRecentPcmFromRing(QUERY_WINDOW_SECONDS);
     if (!rawPcm) return false;
 
-    // Skip dead silence
     let sumSq = 0;
     for (let i = 0; i < rawPcm.length; i += 4) {
       sumSq += rawPcm[i] * rawPcm[i];
@@ -440,13 +425,11 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
 
     if (match.strong) {
       lastLocalMatchAtRef.current = Date.now();
-      // Reset ring buffer so the same song window doesn't re-trigger unnecessarily
       ringFilledRef.current = 0;
       commitAutoMark(match.cellIndex, match.confidence, 'fingerprint', false);
       return true;
     }
 
-    // Plausible acoustic match: confirm automatically if heard twice in a row, else 1-tap suggestion
     const cell = cardRef.current[match.cellIndex];
     if (cell && !cell.isFree && cell.track && !markedSet.has(match.cellIndex)) {
       if (lastSuggestedIdxRef.current === match.cellIndex) {
@@ -475,9 +458,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
     return false;
   }, [commitAutoMark, readRecentPcmFromRing, stopListening, tr]);
 
-  /**
-   * Index all unmarked Bingo card tracks via /api/deezer/preview/:trackId in parallel batches.
-   */
   const indexGridTracks = useCallback(async (audioCtx: AudioContext) => {
     const tracksToIndex = cardRef.current.filter((c) => !c.isFree && c.track !== null);
     const total = tracksToIndex.length;
@@ -493,7 +473,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
     let doneCount = alreadyIndexed;
     const pending = tracksToIndex.filter((c) => !fpIndexRef.current.hasCell(c.index));
 
-    // Fetch & decode 4 previews concurrently for fast startup (~2 seconds total)
     const batchSize = 4;
     for (let i = 0; i < pending.length; i += batchSize) {
       if (!activeRef.current || controller.signal.aborted) break;
@@ -512,7 +491,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
             const pcm11k = audioBufferToTargetMono(decoded);
             fpIndexRef.current.addTrack(cell.index, pcm11k);
           } catch {
-            // Skip individual preview failures gracefully; Layer 2 still covers them
           } finally {
             doneCount += 1;
             if (activeRef.current) {
@@ -560,7 +538,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
         activeFramesRef.current += 1;
       }
 
-      // Skip visual equalizer repaints while app is in background to save battery
       if (typeof document !== 'undefined' && document.hidden) return;
 
       analyser.getByteFrequencyData(freqData);
@@ -584,9 +561,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
 
   const scheduleNextCycleRef = useRef<() => void>(() => {});
 
-  /**
-   * Layer 2: 8-second blind lyric/melody fallback (only sends to server if Layer 1 didn't match).
-   */
   const runCaptureCycle = useCallback(() => {
     if (!activeRef.current || !streamRef.current) return;
 
@@ -624,7 +598,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
       }
     }, 250);
 
-    // If MediaRecorder isn't available (rare), Layer 1 local Shazam still runs cleanly on its interval
     if (typeof MediaRecorder === 'undefined') {
       return;
     }
@@ -665,7 +638,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
       const wasForced = manualForceRef.current;
       manualForceRef.current = false;
 
-      // First try instant local Shazam fingerprint check (0 API calls!)
       if (runLocalFingerprintCheck()) {
         nextCycleTimerRef.current = window.setTimeout(() => {
           scheduleNextCycleRef.current();
@@ -673,7 +645,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
         return;
       }
 
-      // If local Shazam JUST matched within the last 6 seconds, skip redundant cloud call
       if (!wasForced && Date.now() - lastLocalMatchAtRef.current < 6000) {
         nextCycleTimerRef.current = window.setTimeout(() => {
           scheduleNextCycleRef.current();
@@ -752,7 +723,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
         const data = (await resp.json().catch(() => ({}))) as IdentifyApiResponse;
 
         if (!resp.ok) {
-          // Even if cloud backup hits quota/error, keep local Shazam engine running!
           if (fpIndexRef.current.count > 0) {
             setStatusBanner({
               kind: 'info',
@@ -880,7 +850,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
         try {
           recorder.stop();
         } catch {
-          // Ignore stop race
         }
       }
     }, CAPTURE_DURATION_MS);
@@ -927,8 +896,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
     try {
       let stream: MediaStream;
       try {
-        // Disable echo cancellation & noise suppression (which destroy music),
-        // keep autoGainControl ON so quiet speakers/phones are clearly captured!
         stream = await navigator.mediaDevices.getUserMedia({
           audio: {
             echoCancellation: false,
@@ -960,7 +927,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
         analyser.smoothingTimeConstant = 0.72;
         source.connect(analyser);
 
-        // Live PCM circular buffer for local Shazam-style acoustic fingerprinting
         sampleRateRef.current = audioCtx.sampleRate;
         const ringLen = Math.ceil(audioCtx.sampleRate * RING_BUFFER_SECONDS);
         const ring = new Float32Array(ringLen);
@@ -1006,17 +972,14 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
 
       startMeterLoop();
 
-      // Index grid Deezer previews in background while live listening starts immediately
       if (audioCtx) {
         indexGridTracks(audioCtx).catch(() => {});
       }
 
-      // Layer 1 fast local acoustic scan loop
       localScanTimerRef.current = window.setInterval(() => {
         runLocalFingerprintCheck();
       }, LOCAL_SCAN_INTERVAL_MS);
 
-      // Layer 2 blind lyric/melody fallback loop
       runCaptureCycle();
     } catch (err) {
       stopListening(false);
@@ -1054,7 +1017,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
 
   const handleAnalyzeNow = () => {
     if (!activeRef.current) return;
-    // Try instant local Shazam check first
     if (runLocalFingerprintCheck()) return;
 
     const rec = recorderRef.current;
@@ -1064,7 +1026,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
     try {
       rec.stop();
     } catch {
-      // Ignore
     }
   };
 
@@ -1073,7 +1034,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
       aria-label={tr('Mode Boîte de nuit', 'Live Club mode')}
       className="rounded-3xl bg-gradient-to-r from-[#1A1338] via-[#171232] to-[#11242B] text-[#FAF7FF] border-2 border-[#6366F1]/35 p-4 sm:p-6 shadow-[0_8px_0_rgba(19,14,41,0.22)] space-y-4"
     >
-      {/* Top Row: Club Mode Title & Actions */}
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
         <div className="flex items-start sm:items-center gap-3.5 min-w-0">
           <div className="h-12 w-12 rounded-2xl bg-[#6366F1]/20 border border-[#6366F1]/40 text-indigo-300 flex items-center justify-center shrink-0">
@@ -1152,7 +1112,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
         </div>
       </div>
 
-      {/* Live Microphone Equalizer & Acoustic Fingerprint Index Status */}
       {isListening && (
         <div className="rounded-2xl bg-black/25 border border-white/10 p-3.5 sm:p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="flex items-center gap-3 min-w-0">
@@ -1204,7 +1163,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
         </div>
       )}
 
-      {/* One-Tap Confirmation Bar for Medium-Confidence Detections */}
       {pendingSuggestion && (
         <div className="rounded-2xl bg-indigo-500/20 border border-indigo-400/45 p-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div className="min-w-0">
@@ -1254,7 +1212,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
         </div>
       )}
 
-      {/* Detection Status Banner */}
       {statusBanner && (
         <div
           role={statusBanner.kind === 'error' ? 'alert' : 'status'}
@@ -1284,7 +1241,6 @@ export const AmbientAutoListener: React.FC<AmbientAutoListenerProps> = ({
         </div>
       )}
 
-      {/* Recent Auto-Detections Log */}
       {detections.length > 0 && (
         <div className="pt-2 border-t border-white/10 space-y-1.5">
           <p className="text-[11px] font-mono text-[#9CA3AF]">

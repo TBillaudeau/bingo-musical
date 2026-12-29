@@ -63,7 +63,6 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
           : 'border-[#6366F1]/25 bg-gradient-to-br from-[#ECE4FA] via-[#E5DBF7] to-[#D8F3EA]'
       }`}
     >
-      {/* Ambient retro-disco spotlights (cheap radial gradients, zero GPU blur filter) */}
       <div
         aria-hidden="true"
         className={`pointer-events-none absolute -top-12 -left-10 w-60 h-60 rounded-full transition-opacity duration-500 ${
@@ -85,7 +84,6 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
         }`}
       />
 
-      {/* Hanging disco mirrorball (top-right corner) */}
       <div
         aria-hidden="true"
         className="pointer-events-none absolute top-0 right-5 sm:right-7 flex flex-col items-center"
@@ -137,7 +135,6 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
         </svg>
       </div>
 
-      {/* Main interactive retro turntable deck */}
       <button
         type="button"
         onClick={onTogglePlay}
@@ -182,7 +179,6 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
             </linearGradient>
           </defs>
 
-          {/* Turntable plinth base */}
           <rect
             x="18"
             y="18"
@@ -193,7 +189,6 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
             stroke="rgba(255,255,255,0.16)"
             strokeWidth="2"
           />
-          {/* Subtle inner deck bevel */}
           <rect
             x="27"
             y="27"
@@ -205,7 +200,6 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
             strokeWidth="1"
           />
 
-          {/* Metallic platter rim */}
           <circle
             cx="134"
             cy="110"
@@ -224,7 +218,6 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
             strokeWidth="2"
           />
 
-          {/* Spinning vinyl record */}
           <g
             className="animate-vinyl-spin"
             style={{
@@ -241,7 +234,6 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
             <circle cx="134" cy="110" r="40" fill="none" stroke="rgba(255,255,255,0.06)" strokeWidth="1" />
             <circle cx="134" cy="110" r="33" fill="none" stroke="rgba(255,255,255,0.12)" strokeWidth="1" />
 
-            {/* Iridescent center record label */}
             <circle cx="134" cy="110" r="27" fill="url(#cb-label)" />
             <circle
               cx="134"
@@ -251,7 +243,6 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
               stroke="rgba(255,255,255,0.45)"
               strokeWidth="0.9"
             />
-            {/* Label rotation marker notch */}
             <path
               d="M124 91 A21 21 0 0 1 144 91"
               fill="none"
@@ -263,7 +254,6 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
             <circle cx="134" cy="110" r="4.5" fill="#130E29" stroke="#E5E7EB" strokeWidth="1.4" />
           </g>
 
-          {/* Center play/pause badge */}
           <g className="transition-transform duration-200">
             <circle
               cx="134"
@@ -283,7 +273,6 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
             )}
           </g>
 
-          {/* Power & BPM indicator LEDs (bottom-left deck corner) */}
           <circle
             cx="44"
             cy="174"
@@ -299,7 +288,6 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
           />
           <rect x="57" y="170" width="18" height="8" rx="4" fill="rgba(255,255,255,0.14)" />
 
-          {/* Pitch fader track (right side of deck) */}
           <rect x="296" y="114" width="16" height="62" rx="8" fill="#0F0B22" stroke="rgba(255,255,255,0.12)" />
           <line x1="304" y1="122" x2="304" y2="168" stroke="rgba(255,255,255,0.22)" strokeWidth="2" strokeLinecap="round" />
           <rect
@@ -312,11 +300,9 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
             className="transition-all duration-500"
           />
 
-          {/* Tonearm gimbal base */}
           <circle cx="278" cy="58" r="20" fill="#120D28" stroke="rgba(255,255,255,0.22)" strokeWidth="2" />
           <circle cx="278" cy="58" r="11" fill="url(#cb-metal)" />
 
-          {/* Articulated S-shaped tonearm (pivots onto vinyl when playing) */}
           <g
             style={{
               transformOrigin: '278px 58px',
@@ -324,9 +310,7 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
               transition: 'transform 620ms cubic-bezier(0.22, 1, 0.36, 1)',
             }}
           >
-            {/* Counterweight */}
             <rect x="272" y="34" width="12" height="14" rx="3" fill="#9CA3AF" />
-            {/* Metallic arm shaft */}
             <path
               d="M278 58 L272 118 Q269 138 253 151"
               fill="none"
@@ -334,7 +318,6 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
               strokeWidth="4.5"
               strokeLinecap="round"
             />
-            {/* Headshell & glowing emerald stylus */}
             <g transform="translate(248, 152) rotate(32)">
               <rect x="-6" y="-4" width="14" height="20" rx="3" fill="#1F2937" stroke="#E5E7EB" strokeWidth="1" />
               <circle cx="1" cy="12" r="2.6" fill={isPlaying ? '#34D399' : '#818CF8'} />
@@ -343,7 +326,6 @@ export const VinylStage3D: React.FC<VinylStage3DProps> = ({
         </svg>
       </button>
 
-      {/* Bottom Now-Playing Pill */}
       <div className="pointer-events-none absolute inset-x-3.5 bottom-3 flex items-center justify-between gap-2">
         <div
           className={`flex items-center gap-2 min-w-0 px-3 py-1.5 rounded-full border text-xs shadow-sm ${

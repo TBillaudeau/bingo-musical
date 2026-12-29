@@ -82,7 +82,6 @@ export const PlaylistBuilderView: React.FC<PlaylistBuilderViewProps> = ({
         setCopiedId((prev) => (prev === pl.id ? null : prev));
       }, 2200);
     } catch {
-      // Clipboard blocked in restricted context
     }
   };
 
@@ -342,7 +341,6 @@ export const PlaylistBuilderView: React.FC<PlaylistBuilderViewProps> = ({
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
-        {/* Search Tracks */}
         <div className="lg:col-span-7 disco-card rounded-3xl p-4 sm:p-5 space-y-4 min-w-0">
           <div className="relative">
             <Search className="w-4 h-4 text-[#6B7280] dark:text-[#9CA3AF] absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none" />
@@ -412,7 +410,6 @@ export const PlaylistBuilderView: React.FC<PlaylistBuilderViewProps> = ({
           )}
         </div>
 
-        {/* Current Draft Playlist */}
         <form
           onSubmit={handleSave}
           className="lg:col-span-5 disco-card rounded-3xl p-5 space-y-4"
@@ -485,7 +482,6 @@ export const PlaylistBuilderView: React.FC<PlaylistBuilderViewProps> = ({
         </form>
       </div>
 
-      {/* Account-Free Backup & Cross-Device Transfer */}
       <section className="disco-card rounded-3xl p-4 sm:p-5 space-y-3.5">
         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
@@ -597,7 +593,6 @@ export const PlaylistBuilderView: React.FC<PlaylistBuilderViewProps> = ({
         )}
       </section>
 
-      {/* Saved Custom Playlists Shelf */}
       {playlists.length > 0 && (
         <section className="pt-4 border-t border-black/10 dark:border-white/10 space-y-4">
           <h2 className="font-display text-xl font-bold text-[#111318] dark:text-[#F5F4F0]">

@@ -15,7 +15,6 @@ function getSavedOverride(): ThemeMode | null {
     const saved = localStorage.getItem(THEME_OVERRIDE_KEY);
     if (saved === 'dark' || saved === 'light') return saved;
   } catch {
-    // Ignore storage issues
   }
   return null;
 }
@@ -46,7 +45,6 @@ export function useTheme() {
 
   const theme: ThemeMode = override ?? systemTheme;
 
-  // Follow phone/OS light & dark mode changes live when no manual override is set
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return;
     const mq = window.matchMedia('(prefers-color-scheme: dark)');
@@ -66,7 +64,6 @@ export function useTheme() {
     const next: ThemeMode = theme === 'dark' ? 'light' : 'dark';
     try {
       if (next === systemTheme) {
-        // Switching back to the device's current theme re-enables automatic system sync
         localStorage.removeItem(THEME_OVERRIDE_KEY);
         setOverride(null);
       } else {

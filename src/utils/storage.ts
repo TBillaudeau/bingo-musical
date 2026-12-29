@@ -19,7 +19,6 @@ export function saveNickname(name: string): void {
   try {
     localStorage.setItem(NICKNAME_KEY, name.trim().slice(0, 24));
   } catch {
-    // Ignore storage quota issues
   }
 }
 
@@ -35,7 +34,6 @@ export function saveAvatarEmoji(emoji: string): void {
   try {
     localStorage.setItem(AVATAR_KEY, emoji.slice(0, 8));
   } catch {
-    // Ignore storage quota issues
   }
 }
 
@@ -87,18 +85,14 @@ export function saveActiveRoomSession(session: PersistedRoomSession): void {
   try {
     sessionStorage.setItem(ACTIVE_SESSION_KEY, serialized);
   } catch {
-    // Ignore quota / privacy mode issues
   }
   try {
     localStorage.setItem(ACTIVE_SESSION_KEY, serialized);
   } catch {
-    // Ignore quota / privacy mode issues
   }
 }
 
 export function loadActiveRoomSession(): PersistedRoomSession | null {
-  // Prefer tab-scoped sessionStorage first (avoids cross-tab interference on desktop),
-  // then fall back to localStorage so closing & reopening the browser or PWA restores the game.
   try {
     const tabRaw = sessionStorage.getItem(ACTIVE_SESSION_KEY);
     if (tabRaw) {
@@ -107,7 +101,6 @@ export function loadActiveRoomSession(): PersistedRoomSession | null {
       sessionStorage.removeItem(ACTIVE_SESSION_KEY);
     }
   } catch {
-    // Ignore privacy mode restrictions
   }
 
   try {
@@ -118,14 +111,12 @@ export function loadActiveRoomSession(): PersistedRoomSession | null {
         try {
           sessionStorage.setItem(ACTIVE_SESSION_KEY, persistedRaw);
         } catch {
-          // Ignore
         }
         return persistedSession;
       }
       localStorage.removeItem(ACTIVE_SESSION_KEY);
     }
   } catch {
-    // Ignore privacy mode restrictions
   }
 
   return null;
@@ -135,12 +126,10 @@ export function clearActiveRoomSession(): void {
   try {
     sessionStorage.removeItem(ACTIVE_SESSION_KEY);
   } catch {
-    // Ignore
   }
   try {
     localStorage.removeItem(ACTIVE_SESSION_KEY);
   } catch {
-    // Ignore
   }
 }
 
@@ -217,7 +206,6 @@ export function saveCustomPlaylists(playlists: CustomPlaylist[]): void {
   try {
     localStorage.setItem(PLAYLISTS_KEY, JSON.stringify(playlists.slice(0, 20)));
   } catch {
-    // Ignore storage quota issues
   }
 }
 
@@ -238,7 +226,6 @@ export function appendGameHistory(entry: GameHistoryEntry): GameHistoryEntry[] {
   try {
     localStorage.setItem(HISTORY_KEY, JSON.stringify(updated));
   } catch {
-    // Ignore storage quota issues
   }
   return updated;
 }

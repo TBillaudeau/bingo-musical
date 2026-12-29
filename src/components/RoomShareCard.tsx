@@ -51,7 +51,6 @@ export const RoomShareCard: React.FC<RoomShareCardProps> = ({
       setCopied(true);
       setTimeout(() => setCopied(false), 2200);
     } catch {
-      // Ignore clipboard errors
     }
   };
 
@@ -67,7 +66,6 @@ export const RoomShareCard: React.FC<RoomShareCardProps> = ({
           url: joinUrl,
         });
       } catch {
-        // User cancelled
       }
     } else {
       handleCopy();

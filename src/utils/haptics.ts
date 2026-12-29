@@ -9,9 +9,6 @@ function isIOSDevice(): boolean {
   );
 }
 
-/**
- * Triggers native iOS 17.4+ Taptic Engine click via hidden checkbox switch inside a user gesture.
- */
 function triggerIOSTaptic(): void {
   if (typeof document === 'undefined') return;
   try {
@@ -41,7 +38,6 @@ function triggerIOSTaptic(): void {
     }
     iosSwitchLabel.click();
   } catch {
-    // Ignore on unsupported browsers
   }
 }
 
@@ -52,7 +48,6 @@ function vibratePattern(pattern: number | number[]): void {
       navigator.vibrate(pattern);
       return;
     } catch {
-      // Ignore restricted vibration calls
     }
   }
   if (isIOSDevice()) {
@@ -60,22 +55,18 @@ function vibratePattern(pattern: number | number[]): void {
   }
 }
 
-/** Light crisp tap when marking/unmarking a song or picking a track */
 export function hapticTap(): void {
   vibratePattern(14);
 }
 
-/** Subtle micro-pulse when starting/pausing a music preview */
 export function hapticPlay(): void {
   vibratePattern(10);
 }
 
-/** Celebratory burst when Bingo is validated */
 export function hapticBingo(): void {
   vibratePattern([25, 45, 35, 45, 65]);
 }
 
-/** Short double buzz on false or incomplete Bingo */
 export function hapticError(): void {
   vibratePattern([30, 40, 30]);
 }

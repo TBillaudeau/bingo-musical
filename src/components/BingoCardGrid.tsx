@@ -59,6 +59,10 @@ const BingoCardGridComponent: React.FC<BingoCardGridProps> = ({
   const winningSet = useMemo(() => new Set(winningLineIndices), [winningLineIndices]);
 
   useEffect(() => {
+    setFailedCovers({});
+  }, [card]);
+
+  useEffect(() => {
     if (!claimCooldownUntil || claimCooldownUntil <= Date.now()) {
       setCooldownSec(0);
       return;
@@ -201,7 +205,6 @@ const BingoCardGridComponent: React.FC<BingoCardGridProps> = ({
         </div>
       )}
 
-      {/* Strictly Square Bingo Grid */}
       <div
         className={`grid ${gridColsClass} gap-1.5 sm:gap-2.5`}
         role="grid"
@@ -300,7 +303,9 @@ const BingoCardGridComponent: React.FC<BingoCardGridProps> = ({
                       ? tr(`Mettre en pause ${cell.track.titleShort}`, `Pause ${cell.track.titleShort}`)
                       : tr(`Écouter ${cell.track.titleShort}`, `Play ${cell.track.titleShort}`)
                   }
-                  className={`absolute top-1 left-1 sm:top-1.5 sm:left-1.5 z-20 h-5 w-5 sm:h-6 sm:w-6 rounded-full flex items-center justify-center transition-colors shadow-sm cursor-pointer ${
+                  className={`absolute top-1 left-1 sm:top-1.5 sm:left-1.5 z-20 h-5 w-5 sm:h-6 sm:w-6 rounded-full items-center justify-center transition-colors shadow-sm cursor-pointer ${
+                    gridSize === 5 ? 'hidden sm:flex' : 'flex'
+                  } ${
                     isTrackPlaying
                       ? 'bg-[#10B981] text-white'
                       : 'bg-black/55 hover:bg-black/80 text-white'

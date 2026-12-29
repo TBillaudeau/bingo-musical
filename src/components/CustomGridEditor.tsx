@@ -128,7 +128,6 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
       return;
     }
 
-    // Open song picker popup for this exact cell
     setModalSlot(idx);
   };
 
@@ -245,7 +244,6 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
 
   return (
     <div className="space-y-4">
-      {/* Toolbar */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h3 className="font-display text-lg font-bold text-[#111318] dark:text-[#F5F4F0]">
@@ -304,7 +302,6 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
         </div>
       </div>
 
-      {/* Strictly Square Visual Bingo Grid */}
       <div className="max-w-2xl mx-auto">
         <div className={`grid ${gridColsClass} gap-1.5 sm:gap-2.5`}>
           {Array.from({length: totalCells}).map((_, idx) => {
@@ -368,7 +365,6 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
               >
                 {track ? (
                   <>
-                    {/* Full-bleed Album Cover inside locked square */}
                     {track.cover ? (
                       <img
                         src={track.cover}
@@ -384,10 +380,8 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
                       </div>
                     )}
 
-                    {/* Contrast Scrim */}
                     <div className="absolute inset-0 bg-gradient-to-t from-black/95 via-black/35 to-black/15" />
 
-                    {/* Compact Top Controls pinned cleanly inside absolute bounds */}
                     <div className="absolute top-1 left-1 right-1 z-10 flex items-center justify-between gap-1">
                       <button
                         type="button"
@@ -423,7 +417,6 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
                       </button>
                     </div>
 
-                    {/* Bottom Song Label pinned inside absolute bounds */}
                     <div
                       className={`absolute inset-x-0 bottom-0 z-10 ${
                         gridSize === 5 ? 'p-1 sm:p-2' : 'p-1.5 sm:p-2'
@@ -481,7 +474,6 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
         )}
       </div>
 
-      {/* SONG PICKER POPUP MODAL (portaled to body for exact centering) */}
       {modalSlot !== null &&
         typeof document !== 'undefined' &&
         createPortal(
@@ -498,10 +490,8 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
               onClick={(e) => e.stopPropagation()}
               className="w-full sm:max-w-lg max-h-[88dvh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-[#FFFDFA] dark:bg-[#17132E] border-2 border-[#6366F1]/25 dark:border-[#818CF8]/30 shadow-2xl overflow-hidden"
             >
-            {/* Mobile drag handle */}
             <div className="sm:hidden w-10 h-1.5 rounded-full bg-black/15 dark:bg-white/20 mx-auto mt-2.5 shrink-0" />
 
-            {/* Modal Header */}
             <div className="px-4 sm:px-5 pt-3.5 sm:pt-4 pb-3 border-b border-black/10 dark:border-white/10 flex items-center justify-between gap-3 shrink-0">
               <div className="min-w-0">
                 <h4
@@ -521,7 +511,6 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
               </button>
             </div>
 
-            {/* Current Song in this slot (if any) */}
             {currentModalTrack && (
               <div className="px-4 sm:px-5 py-2.5 bg-[#F4F5F7] dark:bg-[#111319] border-b border-black/10 dark:border-white/10 flex items-center justify-between gap-3 shrink-0">
                 <div className="flex items-center gap-2.5 min-w-0 flex-1">
@@ -554,7 +543,6 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
               </div>
             )}
 
-            {/* Tabs & Search */}
             <div className="px-4 sm:px-5 pt-3.5 pb-2 space-y-3 shrink-0">
               <div
                 className={`grid ${poolTracks.length > 0 ? 'grid-cols-2' : 'grid-cols-1'} gap-1 p-1 rounded-xl bg-[#F4F5F7] dark:bg-[#101218]`}
@@ -620,7 +608,6 @@ export const CustomGridEditor: React.FC<CustomGridEditorProps> = ({
               )}
             </div>
 
-            {/* Scrollable Results List */}
             <div className="flex-1 overflow-y-auto px-4 sm:px-5 pb-6 pb-safe">
               {activeList.length === 0 ? (
                 <p className="py-10 text-center text-xs text-[#5B606E] dark:text-[#9CA3AF]">

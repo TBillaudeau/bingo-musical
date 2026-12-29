@@ -148,7 +148,6 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
   const [loadingTracks, setLoadingTracks] = useState(false);
   const [fetchError, setFetchError] = useState<string | null>(null);
 
-  // Room settings
   const [playerName, setPlayerName] = useState(() => loadSavedNickname() || '');
   const [avatarEmoji, setAvatarEmoji] = useState(() => loadSavedAvatarEmoji());
   const [gridSize, setGridSize] = useState<GridSize>(initialCustomGridMode ? 3 : 4);
@@ -162,12 +161,10 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
   const [playerAudio, setPlayerAudio] = useState(false);
   const [hostPlays, setHostPlays] = useState(true);
 
-  // Custom grid cells when customCardMode is enabled
   const [customCells, setCustomCells] = useState<(BingoTrack | null)[]>(() =>
     Array(initialCustomGridMode ? 9 : 16).fill(null)
   );
 
-  // Keep customCells length matched to gridSize
   useEffect(() => {
     const total = gridSize * gridSize;
     setCustomCells((prev) => {
@@ -493,7 +490,6 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
           </p>
         </div>
 
-        {/* Responsive Mode Switcher: Auto vs Custom Grid Order */}
         <div className="grid grid-cols-2 md:inline-flex w-full md:w-auto items-center gap-1 p-1 rounded-xl sm:rounded-2xl bg-[#FFFDFA] dark:bg-[#17132E] border border-[#6366F1]/20 dark:border-[#A78BFA]/20 shrink-0">
           <button
             type="button"
@@ -524,7 +520,6 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
         </div>
       </div>
 
-      {/* CUSTOM GRID MODE: Full Interactive Composer */}
       {customCardMode ? (
         <div className="space-y-6">
           <div className="disco-card rounded-3xl p-3.5 sm:p-6 space-y-5">
@@ -592,7 +587,6 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
               </div>
             </div>
 
-            {/* Playback Mode Picker: DJ intégré vs Boîte de nuit / Live */}
             <div className="space-y-2.5">
               <span className="block text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">
                 {tr('Mode d’écoute', 'Playback mode')}
@@ -734,11 +728,8 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
           </div>
         </div>
       ) : (
-        /* STANDARD PLAYLIST MODE */
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 lg:gap-8 items-start">
-          {/* Left: Music Source Picker */}
           <div className="lg:col-span-7 space-y-5 min-w-0">
-            {/* Responsive 3-tab source bar + Mix Playlists toggle */}
             <div className="flex flex-wrap items-center justify-between gap-2.5">
               <div className="grid grid-cols-3 sm:inline-flex w-full sm:w-auto items-center gap-1 p-1 rounded-xl sm:rounded-2xl bg-[#FFFDFA] dark:bg-[#17132E] border border-[#6366F1]/20 dark:border-[#A78BFA]/20">
                 <button
@@ -1034,7 +1025,6 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
               </div>
             )}
 
-            {/* Selected Track Pool Preview with Mix Tags & 1-Click Track Removal */}
             <div className="disco-card rounded-3xl p-5">
               <div className="flex items-center justify-between gap-3 pb-3 border-b border-black/10 dark:border-white/10">
                 <div className="min-w-0">
@@ -1162,7 +1152,6 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
             </div>
           </div>
 
-          {/* Right: Settings & Launch Form */}
           <form
             onSubmit={handleLaunch}
             className="lg:col-span-5 disco-card rounded-3xl p-4 sm:p-6 space-y-5 min-w-0"
@@ -1205,7 +1194,6 @@ export const CreateGameView: React.FC<CreateGameViewProps> = ({
               </div>
             </div>
 
-            {/* Playback Mode Toggle */}
             <div className="space-y-2">
               <span className="block text-xs font-semibold text-[#374151] dark:text-[#D1D5DB]">
                 {tr('Mode d’écoute', 'Playback mode')}

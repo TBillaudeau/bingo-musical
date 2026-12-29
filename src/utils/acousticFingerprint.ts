@@ -1,13 +1,8 @@
-/**
- * Local Shazam-style Acoustic Fingerprinting Engine (Wang 2003 constellation hashing)
- * 100% free, runs locally in the browser via Web Audio PCM, zero API calls, near-zero false positives.
- */
 
 export const TARGET_SAMPLE_RATE = 11025;
 const FFT_SIZE = 1024;
 const HOP_SIZE = 512; // ~46.4 ms per frame at 11025 Hz
 
-// 6 logarithmic frequency bands covering 260 Hz – 4600 Hz (vocals, melodies, hooks)
 const BANDS: readonly [number, number][] = [
   [24, 42],
   [43, 72],
@@ -21,7 +16,6 @@ const MIN_DT = 2; // ~93 ms
 const MAX_DT = 48; // ~2.23 s
 const FAN_OUT = 7;
 
-// Precomputed Hann window & bit-reversal table for radix-2 FFT (N = 1024)
 const HANN_WINDOW = new Float32Array(FFT_SIZE);
 for (let i = 0; i < FFT_SIZE; i++) {
   HANN_WINDOW[i] = 0.5 * (1 - Math.cos((2 * Math.PI * i) / (FFT_SIZE - 1)));
@@ -41,7 +35,6 @@ const BIT_REV = new Uint16Array(FFT_SIZE);
   }
 }
 
-// Precomputed twiddle factors
 const COS_TABLE = new Float32Array(FFT_SIZE / 2);
 const SIN_TABLE = new Float32Array(FFT_SIZE / 2);
 for (let i = 0; i < FFT_SIZE / 2; i++) {
@@ -50,9 +43,6 @@ for (let i = 0; i < FFT_SIZE / 2; i++) {
   SIN_TABLE[i] = Math.sin(angle);
 }
 
-/**
- * Downsample mono/stereo PCM to 11025 Hz mono with simple box-averaging anti-aliasing.
- */
 export function downsampleToTargetRate(
   samples: Float32Array,
   sourceRate: number
@@ -79,9 +69,6 @@ export function downsampleToTargetRate(
   return out;
 }
 
-/**
- * Mix an AudioBuffer down to mono Float32Array at TARGET_SAMPLE_RATE (11025 Hz).
- */
 export function audioBufferToTargetMono(buffer: AudioBuffer): Float32Array {
   const len = buffer.length;
   const channels = buffer.numberOfChannels;
@@ -108,14 +95,12 @@ function computeFftLogMagnitudes(
   imag: Float32Array,
   magOut: Float32Array
 ): void {
-  // Windowed + bit-reversed input copy
   for (let i = 0; i < FFT_SIZE; i++) {
     const rev = BIT_REV[i];
     real[rev] = pcm[offset + i] * HANN_WINDOW[i];
     imag[rev] = 0;
   }
 
-  // Iterative Cooley-Tukey FFT
   for (let size = 2; size <= FFT_SIZE; size <<= 1) {
     const half = size >> 1;
     const step = FFT_SIZE / size;
@@ -140,7 +125,6 @@ function computeFftLogMagnitudes(
   for (let b = 0; b < halfN; b++) {
     const re = real[b];
     const im = imag[b];
-    // Log-compression equalizes phone mic / speaker EQ curves
     magOut[b] = Math.log1p(Math.sqrt(re * re + im * im) * 12);
   }
 }
@@ -156,9 +140,6 @@ export interface FingerprintHash {
   time: number;
 }
 
-/**
- * Extract time-frequency constellation landmark pair hashes from 11025 Hz mono PCM.
- */
 export function extractConstellationHashes(
   pcm11k: Float32Array,
   isQuery = false
@@ -166,7 +147,6 @@ export function extractConstellationHashes(
   const numFrames = Math.floor((pcm11k.length - FFT_SIZE) / HOP_SIZE) + 1;
   if (numFrames < 6) return [];
 
-  // Normalize RMS so quiet mic input matches full-scale Deezer previews identically
   let sumSq = 0;
   for (let i = 0; i < pcm11k.length; i++) {
     sumSq += pcm11k[i] * pcm11k[i];
@@ -191,7 +171,6 @@ export function extractConstellationHashes(
     spec.set(frameMag, f * halfN);
   }
 
-  // Pick strongest spectral peaks per band, filtered by local 2D neighborhood dominance
   const peaks: SpectralPeak[] = [];
   const maxPeaksPerFrame = isQuery ? 4 : 3;
 
@@ -221,7 +200,6 @@ export function extractConstellationHashes(
       const bandAvg = sum / (hi - lo + 1);
       bandMeanSum += bandAvg;
 
-      // Require local maximum in both frequency and time
       if (
         maxVal > bandAvg * 1.18 &&
         maxVal > 0.22 &&
@@ -248,7 +226,6 @@ export function extractConstellationHashes(
     }
   }
 
-  // Pair each anchor peak with nearby target peaks in time
   const hashes: FingerprintHash[] = [];
   for (let i = 0; i < peaks.length; i++) {
     const anchor = peaks[i];
@@ -262,7 +239,6 @@ export function extractConstellationHashes(
       if (dt > MAX_DT) break;
 
       const f2 = target.bin & 0x1ff;
-      // 24-bit SMI integer key: 9 bits f1 + 9 bits f2 + 6 bits dt
       const hash = (f1 << 15) | (f2 << 6) | (dt & 0x3f);
       hashes.push({hash, time: anchor.time});
       paired++;
@@ -281,11 +257,7 @@ export interface AcousticMatchResult {
   strong: boolean;
 }
 
-/**
- * In-memory Shazam-style inverted index holding all unmarked Bingo card tracks.
- */
 export class AcousticFingerprintIndex {
-  // hash -> array of packed (cellIndex << 16) | (time & 0xFFFF)
   private readonly table = new Map<number, number[]>();
   private readonly indexedCells = new Set<number>();
 
@@ -307,7 +279,6 @@ export class AcousticFingerprintIndex {
       const packed = ((cellIndex & 0x3f) << 16) | (time & 0xffff);
       const bucket = this.table.get(hash);
       if (bucket) {
-        // Cap ultra-common hashes so generic drum hits don't pollute matching
         if (bucket.length < 36) {
           bucket.push(packed);
         }
@@ -325,16 +296,12 @@ export class AcousticFingerprintIndex {
     this.indexedCells.clear();
   }
 
-  /**
-   * Match a live microphone PCM snippet (11025 Hz mono) against allowed unmarked cell indices.
-   */
   identify(pcm11k: Float32Array, allowedCellIndices: Set<number>): AcousticMatchResult | null {
     if (this.table.size === 0 || allowedCellIndices.size === 0) return null;
 
     const queryHashes = extractConstellationHashes(pcm11k, true);
     if (queryHashes.length < 15) return null;
 
-    // cellIndex -> Map<exactFrameOffset, voteCount>
     const cellHistograms = new Map<number, Map<number, number>>();
 
     for (let i = 0; i < queryHashes.length; i++) {
@@ -359,7 +326,6 @@ export class AcousticFingerprintIndex {
       }
     }
 
-    // Score each candidate by its peak ±1 frame (±46ms) coherent cluster AND intra-track background
     let bestCell = -1;
     let bestScore = 0;
     let bestIntraBg = 0;
@@ -377,7 +343,6 @@ export class AcousticFingerprintIndex {
         }
       }
 
-      // Compute strongest non-peak background offset in the SAME song (outside ±4 frames)
       let intraBg = 0;
       for (const [offset, count] of hist.entries()) {
         if (Math.abs(offset - cellBestOffset) <= 4) continue;

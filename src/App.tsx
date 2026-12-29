@@ -80,7 +80,6 @@ const HOME_TURNTABLE_TRACK: BingoTrack = {
   duration: 205,
 };
 
-// Clean 4-point retro disco sparkle motif
 const DiscoStar: React.FC<{className?: string}> = ({className = 'w-4 h-4'}) => (
   <svg
     viewBox="0 0 24 24"
@@ -125,7 +124,7 @@ export default function App() {
   const [importToast, setImportToast] = useState<string | null>(null);
   const [launchingSolo, setLaunchingSolo] = useState(false);
 
-  const {playingTrack, isPlaying: isPreviewPlaying, toggleTrack} = useAudioPreview();
+  const {playingTrack, isPlaying: isPreviewPlaying, toggleTrack, stopPreview} = useAudioPreview();
 
   const {
     connected,
@@ -159,16 +158,15 @@ export default function App() {
     leaveRoom,
   } = useBingoSocket();
 
-  // Automatically open room screen whenever a new room is joined/created
   useEffect(() => {
     if (room && self) {
+      stopPreview();
       setViewingRoom(true);
     } else {
       setViewingRoom(false);
     }
-  }, [room?.code, self?.id]);
+  }, [room?.code, self?.id, stopPreview]);
 
-  // Read ?room=XXXX or ?pl=... shared playlist URL on first load
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const roomParam = params.get('room');
@@ -244,7 +242,6 @@ export default function App() {
     };
   }, []);
 
-  // Load live trending Deezer covers for Home wall (cached in sessionStorage 15 min to save Worker quota)
   useEffect(() => {
     let cancelled = false;
     const TRENDING_CACHE_KEY = 'chronobingo_trending_cache_v1';
@@ -267,7 +264,6 @@ export default function App() {
           }
         }
       } catch {
-        // Ignore sessionStorage restrictions
       }
     }
 
@@ -284,7 +280,6 @@ export default function App() {
               JSON.stringify({savedAt: Date.now(), tracks: data.tracks})
             );
           } catch {
-            // Ignore storage quota issues
           }
         } else {
           setTrendingFailed(true);
@@ -427,11 +422,9 @@ export default function App() {
           {tr('Aller au contenu principal', 'Skip to main content')}
         </a>
 
-        {/* Top Bar Contract: Safe-Area Colored Sticky Wrapper + Disco Ribbon + Clean 3-Zone Header */}
         <header className="sticky top-0 z-30 pt-safe bg-[#FFFDFA]/97 dark:bg-[#130E29]/97 md:bg-[#FFFDFA]/92 md:dark:bg-[#130E29]/92 md:backdrop-blur-md border-b border-[#6366F1]/15 dark:border-[#A78BFA]/15">
           <div className="h-1 w-full disco-ribbon" aria-hidden="true" />
           <div className="max-w-7xl mx-auto h-14 sm:h-16 px-3 sm:px-6 lg:px-8 flex items-center justify-between gap-2 sm:gap-6">
-            {/* Zone 1: Brand Wordmark */}
             <button
               type="button"
               onClick={() => navigate('home')}
@@ -441,7 +434,6 @@ export default function App() {
               ChronoBingo
             </button>
 
-            {/* Zone 2: 5 concise single-line nav links */}
             <nav
               aria-label={tr('Navigation principale', 'Main navigation')}
               className="hidden md:flex items-center gap-7 text-sm font-semibold text-[#574D73] dark:text-[#B8B0D4]"
@@ -480,7 +472,6 @@ export default function App() {
               })}
             </nav>
 
-            {/* Zone 3: PWA Install + Lang + Theme Toggle + 1 contextual action */}
             <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
               <PWAInstallButton variant="header" />
 
@@ -542,7 +533,6 @@ export default function App() {
           </div>
         </header>
 
-        {/* Active Game Resume Bar when browsing Menu without quitting */}
         {hasActiveRoom && !showRoomScreen && room && (
           <div className="bg-[#1A1338] text-white border-b border-indigo-400/25">
             <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-2.5 flex flex-wrap items-center justify-between gap-3">
@@ -563,7 +553,6 @@ export default function App() {
           </div>
         )}
 
-        {/* Main Content */}
         <main id="main-content" tabIndex={-1} className="flex-1 pb-24 md:pb-12 outline-none">
           {showRoomScreen && room && self ? (
             <Suspense fallback={<ViewLoadingFallback />}>
@@ -639,11 +628,8 @@ export default function App() {
               />
             </Suspense>
           ) : (
-            /* NOSTALGIC DISCO PARTY HOMEPAGE */
             <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-6 sm:py-11 space-y-9 sm:space-y-14">
-              {/* Hero: 3D Disco Turntable & Mirrorball First + Direct Party Launcher */}
               <section className="grid grid-cols-1 lg:grid-cols-12 gap-6 sm:gap-7 lg:gap-9 items-center">
-                {/* Retro-Disco Turntable + Mirrorball (top on mobile, left on desktop) */}
                 <div className="lg:col-span-5 min-w-0">
                   <VinylStage3D
                     isPlaying={isPreviewPlaying && playingTrack?.id === HOME_TURNTABLE_TRACK.id}
@@ -654,7 +640,6 @@ export default function App() {
                   />
                 </div>
 
-                {/* Direct Party Launcher */}
                 <div className="lg:col-span-7 flex flex-col justify-between gap-5 sm:gap-6 min-w-0">
                   <div className="space-y-2.5">
                     <h1 className="font-display text-[2rem] min-[390px]:text-4xl sm:text-5xl lg:text-[3.2rem] font-bold tracking-tight leading-[1.06] text-[#1A1330] dark:text-[#FAF7FF] text-balance">
@@ -671,7 +656,6 @@ export default function App() {
                     </p>
                   </div>
 
-                  {/* 3 Tactile Retro-Disco Action Cards */}
                   <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
                     <button
                       type="button"
@@ -740,7 +724,6 @@ export default function App() {
                     </button>
                   </div>
 
-                  {/* Quick Join Bar + 1-Click Solo Express + Karaoke Mode */}
                   <div className="grid grid-cols-1 sm:grid-cols-12 gap-2.5 items-stretch">
                     <form
                       onSubmit={handleQuickJoinSubmit}
@@ -796,7 +779,6 @@ export default function App() {
                 </div>
               </section>
 
-              {/* Live Playable Deezer Album Wall */}
               <section className="disco-card rounded-3xl p-5 sm:p-6 space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-3">
                   <div className="flex items-center gap-2">
@@ -806,7 +788,7 @@ export default function App() {
                     </h2>
                   </div>
                   <div className="flex items-center gap-3">
-                    {playingTrack && (
+                    {playingTrack && trendingTracks.some((t) => t.id === playingTrack.id) && (
                       <button
                         type="button"
                         onClick={() => toggleTrack(playingTrack)}
@@ -885,7 +867,6 @@ export default function App() {
                 )}
               </section>
 
-              {/* Preset Playlists */}
               <section className="space-y-5">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <h2 className="font-display text-2xl sm:text-3xl font-bold tracking-tight text-[#1A1330] dark:text-[#FAF7FF]">
@@ -915,7 +896,6 @@ export default function App() {
                         onClick={() => handleOpenPreset(preset.id)}
                         className="group relative overflow-hidden disco-card rounded-2xl hover:border-[#10B981] dark:hover:border-emerald-400/70 p-4 pr-12 text-left transition-all duration-150 hover:-translate-y-1 active:scale-[0.99] flex flex-col justify-between gap-3 cursor-pointer"
                       >
-                        {/* Peeking Vinyl Record Disc Motif on right edge */}
                         <div
                           aria-hidden="true"
                           className="pointer-events-none absolute -right-8 top-1/2 -translate-y-1/2 h-20 w-20 rounded-full bg-[#15102B] border-2 border-white/15 flex items-center justify-center shadow-md group-hover:translate-x-[-4px] group-hover:rotate-45 transition-transform duration-300"
@@ -952,7 +932,6 @@ export default function App() {
                 </div>
               </section>
 
-              {/* Saved Playlists */}
               {customPlaylists.length > 0 && (
                 <section className="pt-2">
                   <div className="disco-card rounded-3xl p-5 space-y-3">
@@ -1009,7 +988,6 @@ export default function App() {
           )}
         </main>
 
-        {/* Mobile Fixed Bottom Tab Bar — ALWAYS accessible so you can return to Menu without quitting */}
         <nav
           aria-label={tr('Navigation mobile', 'Mobile navigation')}
           className="md:hidden fixed bottom-0 left-0 right-0 z-40 bg-[#FFFDFA]/98 dark:bg-[#130E29]/98 border-t border-[#6366F1]/15 dark:border-[#A78BFA]/20 pb-safe"
@@ -1020,8 +998,8 @@ export default function App() {
                 ['home', tr('Accueil', 'Home'), Home],
                 ['create', tr('Créer', 'Create'), PlusCircle],
                 ['join', tr('Rejoindre', 'Join'), Users],
-                ['karaoke', tr('Karaoké', 'Karaoke'), Mic2],
                 ['playlists', 'Playlists', ListMusic],
+                ['karaoke', tr('Karaoké', 'Karaoke'), Mic2],
               ] as const
             ).map(([key, label, Icon]) => {
               const active = !showRoomScreen && view === key;

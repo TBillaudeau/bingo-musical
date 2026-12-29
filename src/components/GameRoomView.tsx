@@ -153,7 +153,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
   const [savedNotice, setSavedNotice] = useState(false);
   const [audioTested, setAudioTested] = useState(false);
 
-  // Victory Celebration Modal triggered on ANY verified Bingo (yours or someone else's!)
   const [victoryBanner, setVictoryBanner] = useState<{
     title: string;
     subtitle: string;
@@ -226,7 +225,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
     [room.players]
   );
 
-  // Live Solo chrono (freezes when Bingo is won, game finishes, or tab is hidden)
   const [soloElapsedSec, setSoloElapsedSec] = useState(0);
   useEffect(() => {
     if (!isSolo || !room.soloStartedAt) {
@@ -251,7 +249,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
     };
   }, [isSolo, room.soloStartedAt, room.status, room.winners.length]);
 
-  // Track how long the DJ host has been disconnected so players can claim host after 12s
   const [hostOfflineSec, setHostOfflineSec] = useState(0);
   useEffect(() => {
     if (self.isHost || !room.hostDisconnectedAt) {
@@ -282,14 +279,14 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
     return `${m.toString().padStart(2, '0')}:${s.toString().padStart(2, '0')}`;
   };
 
-  // Keep draftCells synced if card changes from server when not actively editing
   useEffect(() => {
     if (!editingGridInLobby) {
       setDraftCells(self.card.map((c) => (c.isFree ? null : c.track)));
     }
   }, [self.card, editingGridInLobby]);
 
-  // Direct claim feedback (fires immediately when YOU click Crier Bingo!)
+  const lastSelfFalseClaimAtRef = useRef<number>(0);
+
   useEffect(() => {
     if (!claimFeedback || claimFeedback.id === lastFeedbackIdRef.current) return;
     lastFeedbackIdRef.current = claimFeedback.id;
@@ -310,27 +307,30 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
         tracks: claimFeedback.winningTracks,
       });
     } else {
+      lastSelfFalseClaimAtRef.current = Date.now();
       hapticError();
       playFalseBingoSound();
     }
   }, [claimFeedback, ts]);
 
-  // Room-wide broadcast events (confetti when another player gets Bingo too!)
   useEffect(() => {
     const ev = room.lastEvent;
     if (!ev || ev.id === lastEventIdRef.current) return;
     lastEventIdRef.current = ev.id;
 
     if (ev.type === 'bingo') {
-      playBingoFanfare();
-      fireConfetti({
-        particleCount: 100,
-        spread: 78,
-        origin: {y: 0.6},
-        colors: ['#10B981', '#6366F1', '#34D399', '#A78BFA', '#FBBF24'],
-      });
       const latestWinner = room.winners[room.winners.length - 1];
-      if (latestWinner && latestWinner.playerId !== self.id) {
+      const isSelfWinner = latestWinner?.playerId === self.id;
+      if (!isSelfWinner) {
+        playBingoFanfare();
+        fireConfetti({
+          particleCount: 100,
+          spread: 78,
+          origin: {y: 0.6},
+          colors: ['#10B981', '#6366F1', '#34D399', '#A78BFA', '#FBBF24'],
+        });
+      }
+      if (latestWinner && !isSelfWinner) {
         setVictoryBanner({
           title: tr(`BINGO pour ${latestWinner.playerName} !`, `BINGO for ${latestWinner.playerName}!`),
           subtitle:
@@ -347,11 +347,12 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
         });
       }
     } else if (ev.type === 'false_bingo') {
-      playFalseBingoSound();
+      if (Date.now() - lastSelfFalseClaimAtRef.current > 1500) {
+        playFalseBingoSound();
+      }
     }
   }, [room.lastEvent, room.winners, self.id, tr]);
 
-  // Save finished/won sessions in local history
   useEffect(() => {
     if (room.winners.length === 0 && room.status !== 'finished') return;
     const key = `${room.code}-${room.winners.length}-${room.status}`;
@@ -386,7 +387,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
 
   return (
     <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-2.5 sm:py-5 space-y-2.5 sm:space-y-4">
-      {/* Room Header Bar */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 sm:gap-3 pb-2.5 sm:pb-3 border-b border-black/10 dark:border-white/10">
         <div className="min-w-0 flex-1">
           <h1 className="font-display text-lg sm:text-2xl font-bold tracking-tight leading-tight text-[#111318] dark:text-[#F5F4F0] truncate">
@@ -454,7 +454,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
         </div>
       </div>
 
-      {/* Instant Mobile Reconnect Banner */}
       {!connected && !isSolo && (
         <div
           role="status"
@@ -477,7 +476,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
         </div>
       )}
 
-      {/* Live Event Banner */}
       {room.lastEvent && (
         <div
           role="status"
@@ -500,7 +498,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
         </div>
       )}
 
-      {/* Host Offline Fallback Banner (allows claiming DJ controls after 12s) */}
       {!self.isHost && room.hostDisconnectedAt && (
         <div
           role="status"
@@ -532,10 +529,8 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
         </div>
       )}
 
-      {/* LOBBY PHASE */}
       {room.status === 'lobby' ? (
         <div className="space-y-6">
-          {/* Lobby Top Controls: Share + Start + Participants */}
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
             <div className="lg:col-span-7 space-y-5">
               <Suspense
@@ -680,7 +675,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
               </div>
             </div>
 
-            {/* Connected Friends List */}
             <div className="lg:col-span-5 disco-card rounded-3xl p-5">
               <div className="flex items-center justify-between pb-3 border-b border-black/10 dark:border-white/10">
                 <h2 className="font-display text-lg font-bold text-[#111318] dark:text-[#F5F4F0]">
@@ -789,7 +783,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
             </div>
           </div>
 
-          {/* Interactive Custom Grid Editor inside Lobby */}
           {showOwnCard && editingGridInLobby && (
             <section className="disco-card rounded-3xl p-3.5 sm:p-6 space-y-4">
               <Suspense
@@ -810,7 +803,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
           )}
         </div>
       ) : (
-        /* ACTIVE GAME & PODIUM PHASE */
         <div className="space-y-2.5 sm:space-y-4">
           {room.winners.length > 0 && (
             <div className="rounded-3xl bg-indigo-50 dark:bg-indigo-950/40 border-2 border-indigo-300 dark:border-indigo-500/45 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
@@ -877,7 +869,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
             </div>
           )}
 
-          {/* DJ Audio Deck (only in DJ mode; Boîte de nuit card sits at the bottom) */}
           {!isAmbient && (
             <DJDeckPlayer
               currentTrack={room.currentTrack}
@@ -906,7 +897,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
             />
           )}
 
-          {/* Mobile Panel Switcher */}
           {showOwnCard && (
             <div className="grid grid-cols-2 lg:hidden items-center gap-1 p-1 rounded-xl bg-white dark:bg-[#171920] border border-black/10 dark:border-white/10">
               <button
@@ -945,7 +935,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
           )}
 
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5 sm:gap-6 items-start">
-            {/* Bingo Card Column */}
             {showOwnCard && (
               <div
                 className={`lg:col-span-7 xl:col-span-8 space-y-2.5 ${
@@ -971,7 +960,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
                   onClaimBingo={onClaimBingo}
                 />
 
-                {/* Compact Live Reactions Bar */}
                 <div className="flex items-center justify-between gap-2 px-3 py-2 rounded-2xl bg-white/85 dark:bg-[#17132E]/90 border border-black/8 dark:border-white/10">
                   <span className="text-[11px] font-semibold text-[#574D73] dark:text-[#B8B0D4] shrink-0">
                     {tr('Réagir', 'React')}
@@ -996,7 +984,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
               </div>
             )}
 
-            {/* Players & Drawn History Column */}
             <div
               className={`${
                 showOwnCard
@@ -1006,7 +993,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
                   : 'lg:col-span-12 grid grid-cols-1 lg:grid-cols-2 gap-6'
               } space-y-5`}
             >
-              {/* Live Scoreboard */}
               <section className="disco-card rounded-3xl p-5">
                 <div className="flex items-center justify-between pb-3 border-b border-black/10 dark:border-white/10">
                   <h2 className="font-display text-base font-bold text-[#111318] dark:text-[#F5F4F0] flex items-center gap-2">
@@ -1198,7 +1184,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
                 )}
               </section>
 
-              {/* Drawn Track History with Compact Playable Covers (only in DJ mode) */}
               {!isAmbient && (
                 <section className="disco-card rounded-3xl p-5">
                   <div className="flex items-center justify-between pb-3 border-b border-black/10 dark:border-white/10">
@@ -1243,7 +1228,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
             </div>
           </div>
 
-          {/* Mode Boîte de nuit Card + Live Microphone Auto-Check placed at the end */}
           {isAmbient && (
             <Suspense
               fallback={
@@ -1267,7 +1251,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
         </div>
       )}
 
-      {/* Floating Immediate Toast for False / Not-Yet Bingo */}
       {claimFeedback && !claimFeedback.valid && (
         <div
           role="alert"
@@ -1291,7 +1274,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
         </div>
       )}
 
-      {/* VICTORY CELEBRATION MODAL (portaled to body for exact viewport centering) */}
       {victoryBanner &&
         typeof document !== 'undefined' &&
         createPortal(
@@ -1380,7 +1362,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
           document.body
         )}
 
-      {/* Floating Live Reactions Overlay */}
       {reactions.length > 0 && !showTVModal && (
         <div
           aria-live="polite"
@@ -1400,7 +1381,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
         </div>
       )}
 
-      {/* Share Modal (portaled to body for exact viewport centering) */}
       {showShareModal &&
         typeof document !== 'undefined' &&
         createPortal(
@@ -1440,7 +1420,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
           document.body
         )}
 
-      {/* Grand Écran / TV Stage Modal (lazy-loaded on demand) */}
       {showTVModal && (
         <Suspense fallback={null}>
           <TVStageModal
@@ -1455,7 +1434,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
         </Suspense>
       )}
 
-      {/* Printable Paper / PDF Bingo Cards Modal (lazy-loaded on demand) */}
       {showPrintModal && (
         <Suspense fallback={null}>
           <PrintableCardsModal
@@ -1468,7 +1446,6 @@ export const GameRoomView: React.FC<GameRoomViewProps> = ({
         </Suspense>
       )}
 
-      {/* Instagram Story 9:16 Export Modal (lazy-loaded on demand) */}
       {showStoryModal && (
         <Suspense fallback={null}>
           <InstaStoryModal

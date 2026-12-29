@@ -9,20 +9,15 @@ const FOCUSABLE_SELECTOR = [
   '[tabindex]:not([tabindex="-1"])',
 ].join(', ');
 
+let activeDialogCount = 0;
+let savedBodyOverflow = '';
+
 interface UseAccessibleDialogOptions {
   open: boolean;
   onClose: () => void;
-  /** Optional predicate to temporarily suppress Escape handling (e.g. while fullscreen is active). */
   allowEscape?: () => boolean;
 }
 
-/**
- * Enforces WCAG 2.1 AA modal dialog keyboard behavior:
- * - Closes on Escape
- * - Moves initial focus inside the dialog on open
- * - Traps Tab / Shift+Tab within the dialog
- * - Restores focus to the triggering element on close
- */
 export function useAccessibleDialog<T extends HTMLElement = HTMLDivElement>({
   open,
   onClose,
@@ -37,10 +32,15 @@ export function useAccessibleDialog<T extends HTMLElement = HTMLDivElement>({
   useEffect(() => {
     if (!open || typeof document === 'undefined') return;
 
+    if (activeDialogCount === 0) {
+      savedBodyOverflow = document.body.style.overflow;
+      document.body.style.overflow = 'hidden';
+    }
+    activeDialogCount += 1;
+
     const previouslyFocused = document.activeElement as HTMLElement | null;
     const container = containerRef.current;
 
-    // Move focus into dialog on next frame (after portal mounts)
     const rafId = window.requestAnimationFrame(() => {
       const node = containerRef.current;
       if (!node) return;
@@ -93,6 +93,10 @@ export function useAccessibleDialog<T extends HTMLElement = HTMLDivElement>({
 
     window.addEventListener('keydown', handleKeyDown, true);
     return () => {
+      activeDialogCount = Math.max(0, activeDialogCount - 1);
+      if (activeDialogCount === 0) {
+        document.body.style.overflow = savedBodyOverflow;
+      }
       window.cancelAnimationFrame(rafId);
       window.removeEventListener('keydown', handleKeyDown, true);
       if (previouslyFocused && typeof previouslyFocused.focus === 'function' && previouslyFocused.isConnected) {

@@ -119,7 +119,6 @@ export class BingoRoomDO {
   constructor(state: DurableObjectStateLike) {
     this.state = state;
 
-    // Respond to heartbeat pings without waking the Durable Object from hibernation
     const AutoPairCtor = (
       globalThis as unknown as {
         WebSocketRequestResponsePair?: CFWebSocketRequestResponsePairCtor;
@@ -131,11 +130,9 @@ export class BingoRoomDO {
           new AutoPairCtor('{"type":"ping"}', '{"type":"pong"}')
         );
       } catch {
-        // Ignore if runtime doesn't support auto-response
       }
     }
 
-    // Rehydrate active hibernated WebSocket connections after wake-up
     this.rehydrateSockets();
   }
 
@@ -158,7 +155,6 @@ export class BingoRoomDO {
         return raw as SocketAttachment;
       }
     } catch {
-      // Ignore malformed attachment
     }
     return {};
   }
@@ -169,7 +165,6 @@ export class BingoRoomDO {
       const prev = this.readAttachment(ws);
       ws.serializeAttachment({...prev, ...patch});
     } catch {
-      // Ignore if socket is already closing
     }
   }
 
@@ -319,7 +314,6 @@ export class BingoRoomDO {
         try {
           ws.close(1001, 'Room expired');
         } catch {
-          // Ignore already closed socket
         }
       }
       this.socketsByPlayer.clear();
@@ -328,7 +322,6 @@ export class BingoRoomDO {
     }
 
     this.room = saved;
-    // Automatic host transfer after 12s offline even across DO hibernation
     if (
       saved.hostDisconnectedAt &&
       !this.socketsByPlayer.has(saved.hostId) &&
@@ -352,7 +345,6 @@ export class BingoRoomDO {
     try {
       ws.send(JSON.stringify(payload));
     } catch {
-      // Ignore closed socket writes
     }
   }
 
@@ -444,7 +436,6 @@ export class BingoRoomDO {
             `{"type":"room:state","room":${roomJson},"self":${JSON.stringify(selfState)}}`
           );
         } catch {
-          // Ignore closed socket writes
         }
       }
     }
@@ -508,7 +499,6 @@ export class BingoRoomDO {
     const client = pair[0];
     const server = pair[1];
 
-    // Prefer Cloudflare Hibernation API so idle rooms consume zero CPU/memory
     if (typeof this.state.acceptWebSocket === 'function') {
       this.state.acceptWebSocket(server);
       this.writeAttachment(server, {allocatedCode});
@@ -1045,7 +1035,6 @@ export class BingoRoomDO {
         try {
           targetWs.close(4001, 'Kicked by host');
         } catch {
-          // Ignore already closing socket
         }
       }
       this.room.players = this.room.players.filter((p) => p.id !== targetId);

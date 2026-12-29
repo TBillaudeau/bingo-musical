@@ -209,7 +209,6 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
       const ctx = canvas.getContext('2d');
       if (!ctx) return;
 
-      // Preload all needed Deezer covers via same-origin proxy (zero canvas tainting)
       const coverUrls: string[] = [];
       if (mode === 'game' && card && card.length > 0) {
         for (const cell of card) {
@@ -233,7 +232,6 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
 
       const theme = THEMES[themeId];
 
-      // Background gradient
       const grad = ctx.createLinearGradient(0, 0, W, H);
       grad.addColorStop(0, theme.bgTop);
       grad.addColorStop(0.52, theme.bgMid);
@@ -241,7 +239,6 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
       ctx.fillStyle = grad;
       ctx.fillRect(0, 0, W, H);
 
-      // Subtle radial vinyl glow
       const rad = ctx.createRadialGradient(W * 0.5, 520, 60, W * 0.5, 520, 640);
       rad.addColorStop(0, `${theme.accent}33`);
       rad.addColorStop(0.55, `${theme.accent2}1A`);
@@ -249,7 +246,6 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
       ctx.fillStyle = rad;
       ctx.fillRect(0, 0, W, H);
 
-      // Decorative concentric vinyl grooves
       ctx.save();
       ctx.strokeStyle = 'rgba(255,255,255,0.05)';
       ctx.lineWidth = 2;
@@ -260,7 +256,6 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
       }
       ctx.restore();
 
-      // Top Disco Ribbon
       const ribbon = ctx.createLinearGradient(0, 0, W, 0);
       ribbon.addColorStop(0, theme.accent);
       ribbon.addColorStop(0.5, theme.accent2);
@@ -268,7 +263,6 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
       ctx.fillStyle = ribbon;
       ctx.fillRect(0, 0, W, 18);
 
-      // Brand Header
       ctx.fillStyle = '#FAF7FF';
       ctx.textAlign = 'center';
       ctx.font = '700 52px "Fraunces Variable", Georgia, serif';
@@ -284,7 +278,6 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
           : tr('BINGO MUSICAL · PLAYLIST PARTAGÉE', 'MUSIC BINGO · SHARED PLAYLIST');
       ctx.fillText(subline, W / 2, 190);
 
-      // Hero Headline Card
       drawRoundedRect(ctx, 84, 248, W - 168, 286, 44);
       ctx.fillStyle = 'rgba(255,255,255,0.08)';
       ctx.fill();
@@ -342,7 +335,6 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
         );
       }
 
-      // Center Visual Block
       if (mode === 'game' && card && card.length > 0) {
         const boxX = 84;
         const boxY = 582;
@@ -372,7 +364,6 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
           const isWin = winSet.has(i);
           const isMarked = cell?.isFree || markedSet.has(i);
 
-          // Tile base
           drawRoundedRect(ctx, cx, cy, cellSize, cellSize, cellRadius);
           ctx.fillStyle = cell?.isFree ? theme.accent : '#1A1432';
           ctx.fill();
@@ -391,7 +382,6 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
             if (coverImg) {
               drawCoverImage(ctx, coverImg, cx, cy, cellSize, cellSize, cellRadius);
             } else {
-              // Clean vinyl fallback tile if cover unavailable
               ctx.save();
               drawRoundedRect(ctx, cx, cy, cellSize, cellSize, cellRadius);
               ctx.clip();
@@ -403,7 +393,6 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
               ctx.restore();
             }
 
-            // Readability overlay: dim unmarked tiles so marked/winning covers pop
             ctx.save();
             drawRoundedRect(ctx, cx, cy, cellSize, cellSize, cellRadius);
             ctx.clip();
@@ -419,7 +408,6 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
               ctx.fillRect(cx, cy, cellSize, cellSize);
             }
 
-            // Bottom gradient scrim for legible title/artist
             const scrim = ctx.createLinearGradient(cx, cy + cellSize * 0.35, cx, cy + cellSize);
             scrim.addColorStop(0, 'rgba(8,6,18,0)');
             scrim.addColorStop(0.55, 'rgba(8,6,18,0.62)');
@@ -428,14 +416,12 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
             ctx.fillRect(cx, cy, cellSize, cellSize);
             ctx.restore();
 
-            // Tile Border Highlight
             if (isWin || isMarked) {
               drawRoundedRect(ctx, cx + 2.5, cy + 2.5, cellSize - 5, cellSize - 5, cellRadius - 2);
               ctx.strokeStyle = isWin ? theme.accent : theme.accent2;
               ctx.lineWidth = isWin ? 7 : 5;
               ctx.stroke();
 
-              // Top-right crisp check / star badge
               const badgeR = gridSize === 5 ? 16 : 20;
               const bx = cx + cellSize - badgeR - 10;
               const by = cy + badgeR + 10;
@@ -455,7 +441,6 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
               ctx.stroke();
             }
 
-            // Song title & artist pinned cleanly to bottom of tile
             ctx.textAlign = 'left';
             const textPadX = gridSize === 5 ? 10 : 14;
             const titleSize = gridSize === 5 ? 18 : gridSize === 4 ? 22 : 27;
@@ -484,7 +469,6 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
           }
         }
 
-        // Stats strip inside bottom of grid card
         const statsY = boxY + boxH - 32;
         ctx.textAlign = 'center';
         ctx.fillStyle = 'rgba(250,247,255,0.82)';
@@ -507,7 +491,6 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
           .join(' · ');
         ctx.fillText(statsLine, W / 2, statsY);
       } else {
-        // Playlist Top Tracks Showcase WITH real album covers
         const boxX = 84;
         const boxY = 582;
         const boxW = W - 168;
@@ -561,12 +544,10 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
         ctx.textAlign = 'center';
       }
 
-      // Bottom Footer Card
       const hostLabel =
         typeof window !== 'undefined' ? window.location.host : 'chronobingo.app';
 
       if (mode === 'game') {
-        // NO dead room QR code on a game/victory Story! Show a clean Podium / Résumé & Brand card
         const footY = 1546;
         const footH = 278;
         drawRoundedRect(ctx, 84, footY, W - 168, footH, 44);
@@ -576,7 +557,6 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
         ctx.lineWidth = 2;
         ctx.stroke();
 
-        // Decorative vinyl record emblem on the left
         const discCx = 214;
         const discCy = footY + footH / 2;
         ctx.save();
@@ -653,7 +633,6 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
         }
         ctx.textAlign = 'center';
       } else {
-        // Playlist mode: permanent shareable QR code so friends can import & play this playlist
         const footY = 1498;
         drawRoundedRect(ctx, 84, footY, W - 168, 322, 44);
         ctx.fillStyle = 'rgba(255,255,255,0.09)';
@@ -682,7 +661,6 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
             ctx.fill();
             ctx.drawImage(img, 146, footY + 53, 216, 216);
           } catch {
-            // Skip QR if unavailable
           }
         }
 
@@ -845,7 +823,6 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
           </button>
         </div>
 
-        {/* Theme Selector */}
         <div className="grid grid-cols-3 gap-1.5">
           {(Object.keys(THEMES) as StoryThemeId[]).map((key) => (
             <button
@@ -864,7 +841,6 @@ export const InstaStoryModal: React.FC<InstaStoryModalProps> = ({
           ))}
         </div>
 
-        {/* Live Canvas Preview */}
         <div className="relative flex justify-center">
           <canvas
             ref={canvasRef}

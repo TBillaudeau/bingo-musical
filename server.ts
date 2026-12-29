@@ -83,7 +83,6 @@ function getGeminiClient(): GoogleGenAI | null {
   return geminiClient;
 }
 
-// Short-lived in-memory TTL cache for Deezer trending/preset tracks (reduces latency & API load)
 const deezerCache = new Map<string, {expiresAt: number; tracks: BingoTrack[]}>();
 const DEEZER_CACHE_TTL_MS = 5 * 60 * 1000;
 
@@ -106,10 +105,6 @@ function setCachedTracks(key: string, tracks: BingoTrack[]): void {
 }
 
 const isIpRateLimited = createKeyedRateLimiter(1500);
-
-// ============================================================================
-// Server-Authoritative Multiplayer Rooms
-// ============================================================================
 
 interface ServerPlayer extends EnginePlayer {
   socket: WebSocket | null;
@@ -336,7 +331,6 @@ async function startServer(): Promise<void> {
     res.json({ok: true, rooms: rooms.size});
   });
 
-  // Ambient live room audio recognition for Boîte de nuit mode
   app.post('/api/ambient/identify', ambientAudioJsonParser, async (req, res) => {
     const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
     if (isIpRateLimited(clientIp, 'ambient', 24)) {
@@ -426,7 +420,6 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // SSRF-safe proxy for fresh Deezer 30s preview MP3s
   app.get('/api/deezer/preview/:trackId', async (req, res) => {
     const clientIp = String(req.ip || req.socket.remoteAddress || 'unknown');
     if (isIpRateLimited(clientIp, 'preview', 180)) {
@@ -449,7 +442,6 @@ async function startServer(): Promise<void> {
     }
   });
 
-  // SSRF-safe proxy for Deezer album covers (used by Story canvas to avoid CORS tainting)
   app.get('/api/deezer/cover', async (req, res) => {
     const rawUrl = typeof req.query.url === 'string' ? req.query.url.trim() : '';
     try {
@@ -618,7 +610,6 @@ async function startServer(): Promise<void> {
       lyricsCache.delete(key);
       return undefined;
     }
-    // Refresh LRU recency
     lyricsCache.delete(key);
     lyricsCache.set(key, entry);
     return entry.value;
@@ -1098,7 +1089,6 @@ async function startServer(): Promise<void> {
         return;
       }
 
-      // Player sets their own custom tracks & exact grid order in lobby
       if (action === 'game:set_custom_card') {
         if (room.status !== 'lobby') {
           sendJson(ws, {
@@ -1121,7 +1111,6 @@ async function startServer(): Promise<void> {
         player.markedIndices = createInitialMarked(room.settings.gridSize);
         player.customCardSaved = true;
 
-        // Add any custom Deezer tracks into the room's draw pool
         const chosenTracks = validated
           .map((c) => c.track)
           .filter((t): t is BingoTrack => t !== null);
@@ -1266,7 +1255,6 @@ async function startServer(): Promise<void> {
           try {
             target.socket.close(4001, 'Kicked by host');
           } catch {
-            // Ignore already closing socket
           }
           target.socket = null;
         }

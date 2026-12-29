@@ -584,7 +584,6 @@ export function processBingoClaim(room: EngineRoomCore, player: EnginePlayer): C
     activeStage
   );
 
-  // Progressive Stages Mode (1 Ligne -> 2 Lignes -> Carton plein)
   if (room.settings.winMode === 'stages' && activeStage) {
     if (result.valid) {
       const stageLabel = getStageLabel(activeStage);
@@ -686,7 +685,6 @@ export function processBingoClaim(room: EngineRoomCore, player: EnginePlayer): C
     };
   }
 
-  // Classic Modes (line, two_lines, full_house)
   const isSubsequentClaim = player.hasWon;
   const hasNewFullHouse = result.isFullHouse && !player.claimedFullHouse;
   const hasNewLines = result.validLineCount > player.claimedLineCount;

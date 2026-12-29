@@ -113,7 +113,6 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
   const targetVolumeRef = useRef(0.85);
   targetVolumeRef.current = muted ? 0 : volume;
 
-  // Keep mobile screen awake while DJ music or auto-next countdown is active
   useWakeLock((isHost || localListenEnabled) && (isPlaying || countdownSec !== null));
 
   const cancelFade = useCallback(() => {
@@ -146,7 +145,6 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
           return;
         }
         const progress = Math.min(1, (now - startTime) / durationMs);
-        // Smooth ease-out curve
         const eased = 1 - Math.pow(1 - progress, 2);
         try {
           el.volume = Math.min(1, Math.max(0, targetVolumeRef.current * eased));
@@ -215,7 +213,6 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
     }
   }, [isHost]);
 
-  // Cancel Auto-DJ countdown if disabled, game finished, or paused by a Bingo claim
   useEffect(() => {
     if (!autoNext || isFinished || !remotePlaying) {
       cancelAutoNext();
@@ -239,7 +236,6 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
     });
   }, [isPlaying, currentTime, effectiveDuration, countdownSec, onPlaybackStateChange]);
 
-  // Silently preload the N+1 track audio & cover for zero-latency transitions (direct Deezer CDN first to save Worker quota)
   useEffect(() => {
     const preloadEl = preloadAudioRef.current;
     if (preloadEl && canPlayHere && nextTrackPreviewId && nextTrackPreviewId > 0) {
@@ -311,7 +307,6 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
                 audio.currentTime = target;
                 setCurrentTime(target);
               } catch {
-                // Will retry on loadedmetadata
               }
             }
             setIsPlaying(true);
@@ -372,7 +367,6 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
     );
   }, [currentTrack?.id]);
 
-  // Multi-device audio sync for non-host players (play/pause + exact second drift correction)
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !currentTrack || isHost) return;
@@ -426,7 +420,6 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
           audio.currentTime = Math.min(audioPositionSec, Math.max(0, (audio.duration || 30) - 0.5));
           setCurrentTime(audio.currentTime);
         } catch {
-          // Ignore seek errors
         }
       }
     }
@@ -442,7 +435,6 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
     stopPreview,
   ]);
 
-  // Pause host local audio when room pauses remotely (e.g. a player validates Bingo!)
   useEffect(() => {
     const audio = audioRef.current;
     if (!audio || !isHost || remotePlaying) return;
@@ -476,7 +468,6 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
     stopPreview();
     setAudioError(false);
 
-    // Reload from fresh proxy if previous load errored, never initialized, or direct URL expired
     if (
       audio.error ||
       audio.readyState === 0 ||
@@ -493,7 +484,6 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
       try {
         audio.currentTime = 0;
       } catch {
-        // Ignore
       }
     }
 
@@ -502,7 +492,6 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
       try {
         audio.currentTime = Math.min(playAt, Math.max(0, (audio.duration || 30) - 0.5));
       } catch {
-        // Ignore
       }
     }
 
@@ -545,7 +534,6 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
     try {
       audio.currentTime = 0;
     } catch {
-      // Ignore
     }
     const attemptId = ++playAttemptIdRef.current;
     audio
@@ -584,7 +572,6 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
   const handleReplayRef = useRef(handleReplay);
   handleReplayRef.current = handleReplay;
 
-  // Lock screen & Bluetooth speaker controls (MediaSession API, spoiler-free in Blind Test)
   useEffect(() => {
     if (typeof navigator === 'undefined' || !('mediaSession' in navigator)) return;
     const ms = navigator.mediaSession;
@@ -592,7 +579,6 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
       try {
         ms.playbackState = 'none';
       } catch {
-        // Ignore
       }
       return;
     }
@@ -606,11 +592,12 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
         const artworkSrc = showTrackDetails
           ? currentTrack.coverBig || currentTrack.cover || '/pwa-512x512.png'
           : '/pwa-512x512.png';
+        const artworkType = artworkSrc.endsWith('.png') ? 'image/png' : 'image/jpeg';
         ms.metadata = new MediaMetadata({
           title,
           artist,
           album: 'ChronoBingo',
-          artwork: [{src: artworkSrc, sizes: '512x512', type: 'image/png'}],
+          artwork: [{src: artworkSrc, sizes: '512x512', type: artworkType}],
         });
       }
       ms.playbackState = isPlaying ? 'playing' : 'paused';
@@ -633,7 +620,6 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
           : null
       );
     } catch {
-      // Ignore partial MediaSession implementations
     }
 
     return () => {
@@ -643,7 +629,6 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
         ms.setActionHandler('previoustrack', null);
         ms.setActionHandler('nexttrack', null);
       } catch {
-        // Ignore
       }
     };
   }, [
@@ -688,7 +673,6 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
               audio.currentTime = target;
               setCurrentTime(target);
             } catch {
-              // Ignore seek error
             }
           }
         }}
@@ -713,17 +697,14 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
           const capDur = Math.min(rawDur, activeClipDuration);
           const remaining = capDur - cur;
 
-          // Smooth fade-out during the final 0.65 seconds of a clip
           if (remaining > 0 && remaining <= 0.65 && targetVolumeRef.current > 0 && fadeRafRef.current === null) {
             const factor = Math.max(0.04, remaining / 0.65);
             try {
               audio.volume = Math.min(1, Math.max(0, targetVolumeRef.current * factor));
             } catch {
-              // Ignore
             }
           }
 
-          // Automatic title reveal in Blind Test during final 5 seconds
           if (
             isHost &&
             blindMode &&
@@ -737,7 +718,6 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
             onToggleRevealRef.current(true);
           }
 
-          // Enforce chosen clip duration (10s / 15s / 20s / 30s)
           if (
             activeClipDuration < 30 &&
             cur >= capDur - 0.15 &&
@@ -783,7 +763,6 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
       />
 
       <div className="flex flex-col sm:flex-row sm:items-center gap-3.5 sm:gap-4">
-        {/* Clickable Vinyl / Album Cover */}
         <div className="flex items-center gap-3 sm:gap-4 min-w-0 flex-1">
           <button
             type="button"
@@ -880,7 +859,6 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
           </div>
         </div>
 
-        {/* Host Primary Actions */}
         {isHost ? (
           <div className="flex items-center gap-2 w-full sm:w-auto shrink-0">
             <div className="inline-flex items-center rounded-xl border border-white/15 bg-white/10 overflow-hidden shrink-0">
@@ -981,7 +959,6 @@ export const DJDeckPlayer: React.FC<DJDeckPlayerProps> = ({
         )}
       </div>
 
-      {/* Audio Controls */}
       {currentTrack && canPlayHere && (
         <div className="mt-4 pt-4 border-t border-white/10 space-y-3">
           {autoplayBlocked && (

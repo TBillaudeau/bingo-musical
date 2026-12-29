@@ -25,10 +25,6 @@ const MAX_QUEUE_ITEMS = 30;
 const LRC_TIMESTAMP_RE = /\[(\d{1,2}):(\d{2})(?:[.:](\d{1,3}))?\]/g;
 const LRC_META_RE = /^\[(?:ar|ti|al|by|offset|re|ve|length):[^\]]*\]$/i;
 
-/**
- * Parses standard synced LRC text into chronologically sorted lines.
- * Supports multi-timestamp lines such as `[00:45.00][01:30.00]Chorus line`.
- */
 export function parseLrc(syncedLyrics: string): LrcLine[] {
   if (!syncedLyrics) return [];
   const lines: LrcLine[] = [];
@@ -79,10 +75,6 @@ export function parsePlainLyrics(plainLyrics: string): string[] {
     .filter((l, idx, arr) => l.length > 0 || (idx > 0 && arr[idx - 1].length > 0));
 }
 
-/**
- * Finds the most likely chorus start index by looking for repeated lyric lines.
- * Returns -1 if no clear chorus block is detected.
- */
 export function detectChorusLineIndex(texts: string[]): number {
   const normCounts = new Map<string, number[]>();
   texts.forEach((raw, idx) => {
@@ -103,7 +95,6 @@ export function detectChorusLineIndex(texts: string[]): number {
   for (const indices of normCounts.values()) {
     if (indices.length < 2) continue;
     const first = indices[0];
-    // Prefer blocks that repeat at least twice and appear after the intro
     const score = indices.length * 10 - (first < 2 ? 4 : 0);
     if (score > bestScore || (score === bestScore && (bestIndex === -1 || first < bestIndex))) {
       bestScore = score;
@@ -118,10 +109,6 @@ export interface MaskedWordToken {
   masked: boolean;
 }
 
-/**
- * Deterministically hides 2–3 key words near the end of a lyric line for
- * "Paroles à trous" / "Don't Forget the Lyrics" mode.
- */
 export function buildMaskedLine(text: string, lineIndex: number): MaskedWordToken[] {
   if (!text || text === '♪ ♪ ♪') {
     return [{text, masked: false}];
@@ -139,7 +126,6 @@ export function buildMaskedLine(text: string, lineIndex: number): MaskedWordToke
   const maskedSet = new Set<number>();
   if (wordIndices.length >= 2) {
     const countToHide = Math.min(3, Math.max(1, Math.floor(wordIndices.length * 0.38)));
-    // Bias toward the second half of the line so singers start the line and finish from memory
     const startIdx = Math.max(
       0,
       wordIndices.length - countToHide - (lineIndex % 2 === 0 ? 0 : 1)
@@ -244,10 +230,8 @@ export function loadKaraokeQueue(): KaraokeQueueItem[] {
 export function saveKaraokeQueue(queue: KaraokeQueueItem[]): void {
   if (typeof window === 'undefined') return;
   try {
-    // Strip heavy lyrics bodies before persisting in localStorage to keep quota tiny
     const compact = queue.slice(0, MAX_QUEUE_ITEMS).map(({lyrics: _omit, ...rest}) => rest);
     localStorage.setItem(KARAOKE_QUEUE_KEY, JSON.stringify(compact));
   } catch {
-    // Ignore storage quota issues
   }
 }

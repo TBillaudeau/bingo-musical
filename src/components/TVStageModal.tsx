@@ -49,7 +49,6 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [coverFailed, setCoverFailed] = useState(false);
 
-  // Keep TV / projector screen awake while stage view is open
   useWakeLock(true);
 
   const shareUrl =
@@ -149,7 +148,6 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
     >
       <div className="h-1.5 w-full disco-ribbon shrink-0" aria-hidden="true" />
 
-      {/* Top Stage Header */}
       <header className="px-5 sm:px-8 py-3.5 flex items-center justify-between gap-4 border-b border-white/10 shrink-0">
         <div className="flex items-center gap-3 min-w-0">
           <div className="h-9 w-9 rounded-xl bg-white/10 flex items-center justify-center shrink-0">
@@ -204,11 +202,8 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
         </div>
       </header>
 
-      {/* Main Stage Body */}
       <div className="flex-1 grid grid-cols-1 lg:grid-cols-12 gap-6 p-5 sm:p-8 min-h-0 overflow-y-auto">
-        {/* Left / Center: Giant Cover, Track Title & Live Progress */}
         <div className="lg:col-span-8 flex flex-col items-center justify-center text-center gap-6 relative">
-          {/* Tension / Bingo Spotlight Banner */}
           {room.lastEvent?.type === 'bingo' ? (
             <div className="w-full max-w-2xl rounded-2xl bg-gradient-to-r from-[#059669]/30 via-[#6366F1]/30 to-[#059669]/30 border border-emerald-400/50 px-5 py-3.5 flex items-center justify-center gap-3">
               <Trophy className="w-6 h-6 text-amber-300 shrink-0" />
@@ -227,7 +222,6 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
             </div>
           ) : null}
 
-          {/* Giant Artwork or Vinyl Disc */}
           <div className="relative h-56 w-56 sm:h-72 sm:w-72 lg:h-80 lg:w-80 rounded-[2rem] bg-[#1E163D] border-2 border-white/15 shadow-2xl overflow-hidden flex items-center justify-center shrink-0">
             {room.currentTrack && showTrackDetails && room.currentTrack.cover && !coverFailed ? (
               <img
@@ -256,7 +250,6 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
             )}
           </div>
 
-          {/* Track Headline */}
           <div className="max-w-3xl space-y-1.5 px-2">
             {room.status === 'lobby' ? (
               <>
@@ -312,7 +305,6 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
             )}
           </div>
 
-          {/* Progress Bar + Auto Countdown */}
           {!room.settings.ambientMode && room.currentTrack && (
             <div className="w-full max-w-2xl space-y-2">
               <div className="flex items-center justify-between text-xs sm:text-sm font-mono tabular-nums text-white/70">
@@ -342,7 +334,6 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
             </div>
           )}
 
-          {/* Host Quick TV Controls */}
           {isHost && !room.settings.ambientMode && room.status === 'playing' && (
             <div className="flex flex-wrap items-center justify-center gap-3 pt-1">
               {room.settings.blindMode && room.currentTrack && (
@@ -374,9 +365,7 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
           )}
         </div>
 
-        {/* Right Column: QR Join Card + Live Scoreboard */}
         <aside className="lg:col-span-4 flex flex-col gap-4 min-h-0">
-          {/* QR Join Box */}
           <div className="rounded-3xl bg-white/8 border border-white/12 p-4 flex items-center gap-4">
             <div className="h-24 w-24 rounded-2xl bg-white p-1.5 shrink-0 flex items-center justify-center">
               {qrUrl ? (
@@ -469,7 +458,6 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
             </div>
           )}
 
-          {/* Live Scoreboard */}
           <div className="flex-1 rounded-3xl bg-white/8 border border-white/12 p-4 flex flex-col min-h-0">
             <div className="flex items-center justify-between pb-3 border-b border-white/10">
               <h2 className="font-display text-lg font-bold flex items-center gap-2">
@@ -532,7 +520,6 @@ export const TVStageModal: React.FC<TVStageModalProps> = ({
         </aside>
       </div>
 
-      {/* Floating Live Reactions on TV */}
       {reactions.length > 0 && (
         <div
           aria-live="polite"

@@ -1,7 +1,6 @@
 @import "tailwindcss";
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* Self-hosted variable fonts (latin + latin-ext only, omitting unused cyrillic/vietnamese subsets) */
 @font-face {
   font-family: "Fraunces Variable";
   font-style: normal;
@@ -76,7 +75,6 @@
     font-variation-settings: "SOFT" 100;
   }
 
-  /* Clear, WCAG AA high-contrast keyboard focus ring across every interactive control */
   a:focus-visible,
   button:focus-visible,
   input:focus-visible,
@@ -102,7 +100,6 @@
   }
 }
 
-/* Nostalgic disco dancefloor ambient atmosphere (60% canvas stays clean & legible) */
 .disco-canvas {
   background-color: #F7F3FB;
   background-image:
@@ -132,7 +129,6 @@
   }
 }
 
-/* Tactile retro vinyl-sleeve card elevation */
 .disco-card {
   background-color: #FFFDFA;
   border: 1.5px solid rgba(43, 31, 74, 0.12);
@@ -145,7 +141,6 @@
   box-shadow: 0 6px 0 rgba(5, 3, 14, 0.55);
 }
 
-/* Vintage disco shimmer stripe for headers/tickets */
 .disco-ribbon {
   background-image: linear-gradient(90deg, #10B981 0%, #34D399 28%, #818CF8 66%, #6366F1 100%);
 }

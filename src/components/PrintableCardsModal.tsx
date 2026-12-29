@@ -71,7 +71,6 @@ export const PrintableCardsModal: React.FC<PrintableCardsModalProps> = ({
         onClick={(e) => e.stopPropagation()}
         className="max-w-5xl mx-auto space-y-4"
       >
-        {/* Interactive Toolbar (hidden when printing) */}
         <div className="no-print disco-card rounded-3xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
           <div>
             <h2
@@ -87,7 +86,6 @@ export const PrintableCardsModal: React.FC<PrintableCardsModalProps> = ({
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
-            {/* Grid Size */}
             <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F4F5F7] dark:bg-[#101218]">
               {([3, 4, 5] as GridSize[]).map((size) => (
                 <button
@@ -105,7 +103,6 @@ export const PrintableCardsModal: React.FC<PrintableCardsModalProps> = ({
               ))}
             </div>
 
-            {/* Count */}
             <div className="inline-flex items-center gap-1 p-1 rounded-xl bg-[#F4F5F7] dark:bg-[#101218]">
               {CARD_COUNTS.map((n) => (
                 <button
@@ -152,7 +149,6 @@ export const PrintableCardsModal: React.FC<PrintableCardsModalProps> = ({
           </div>
         </div>
 
-        {/* Ink-friendly Paper Sheets */}
         <div
           className={`grid gap-4 ${
             gridSize === 5 ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-2'

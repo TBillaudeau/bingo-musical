@@ -46,11 +46,6 @@ export interface SafeJsonResult<T> {
   error: string | null;
 }
 
-/**
- * Fetches a JSON API endpoint safely without letting Safari/WebKit throw
- * the cryptic "The string did not match the expected pattern." SyntaxError
- * when a CDN, proxy, or offline fallback returns HTML or an empty body.
- */
 export async function fetchJsonSafe<T = Record<string, unknown>>(
   path: string,
   init?: RequestInit
@@ -129,12 +124,6 @@ export async function fetchJsonSafe<T = Record<string, unknown>>(
   };
 }
 
-/**
- * Deezer signed preview URLs include an Akamai `hdnea=exp=<unix_sec>~...` token
- * that expires after ~15 minutes. Detecting expiration proactively lets the
- * player switch directly to `/api/deezer/preview/:id` without a stalled audio
- * error during long multi-round sessions.
- */
 export function isDeezerPreviewExpiringSoon(
   previewUrl: string | undefined,
   loadedAtMs?: number,

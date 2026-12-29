@@ -269,18 +269,15 @@ export function useBingoSocket() {
         try {
           socket.close(4000, 'Probe send failed');
         } catch {
-          // Ignore close error
         }
         return;
       }
       pongTimeoutRef.current = window.setTimeout(() => {
         pongTimeoutRef.current = null;
-        // Socket stayed silent after ping/resync (dropped during mobile lock or Wi-Fi↔4G switch)
         if (wsRef.current === socket && socket.readyState === WebSocket.OPEN) {
           try {
             socket.close(4000, 'Heartbeat timeout');
           } catch {
-            // Ignore close error
           }
         }
       }, timeoutMs);
@@ -374,7 +371,6 @@ export function useBingoSocket() {
 
       wsRef.current = socket;
 
-      // Fast fallback if WebSocket endpoint is unreachable
       clearFallbackTimer();
       if (!sessionRef.current && (pendingCreateRef.current || pendingJoinRef.current)) {
         fallbackTimerRef.current = window.setTimeout(() => {
@@ -412,7 +408,6 @@ export function useBingoSocket() {
           if (nextMsg) socket.send(nextMsg);
         }
 
-        // Keep mobile connections healthy via Cloudflare Hibernation auto-response (0 DO wakeup)
         heartbeatIntervalRef.current = window.setInterval(() => {
           if (document.visibilityState === 'visible') {
             sendPingProbe(socket, 9000, false);
@@ -549,7 +544,6 @@ export function useBingoSocket() {
           setClaimFeedback(msg.feedback);
         } else if (msg.type === 'error') {
           if (restoringFromStorageRef.current) {
-            // Saved tab session expired on server — clear silently and return to home
             restoringFromStorageRef.current = false;
             sessionRef.current = null;
             clearActiveRoomSession();
@@ -598,12 +592,10 @@ export function useBingoSocket() {
     [clearFallbackTimer, clearHeartbeatTimers, handleWsUnavailable, pushReaction, sendPingProbe]
   );
 
-  // Seamless session restore after accidental browser refresh
   useEffect(() => {
     const saved = loadActiveRoomSession();
     if (!saved) return;
 
-    // If the user explicitly opened an invite link for a different room, let JoinRoomView handle it
     if (typeof window !== 'undefined') {
       const urlRoom = new URLSearchParams(window.location.search)
         .get('room')
@@ -639,7 +631,6 @@ export function useBingoSocket() {
     }
   }, [ensureSocket]);
 
-  // Instant mobile recovery after screen unlock, tab wake, or Wi-Fi ↔ 4G/5G switch
   const reconnectNow = useCallback(() => {
     if (localRuntimeRef.current || !sessionRef.current) return;
     if (reconnectTimerRef.current !== null) {
@@ -653,18 +644,15 @@ export function useBingoSocket() {
       return;
     }
     if (current.readyState === WebSocket.CONNECTING) {
-      // If stuck connecting across sleep, force fresh socket
       try {
         intentionalCloseRef.current = true;
         current.close();
       } catch {
-        // Ignore
       }
       wsRef.current = null;
       ensureSocket(sessionRef.current.roomCode);
       return;
     }
-    // Socket claims OPEN: immediately request a live state resync with an aggressive 1.8s timeout
     sendPingProbe(current, 1800, true);
   }, [ensureSocket, sendPingProbe]);
 
@@ -691,7 +679,6 @@ export function useBingoSocket() {
           intentionalCloseRef.current = true;
           current.close();
         } catch {
-          // Ignore
         }
         wsRef.current = null;
         reconnectAttemptsRef.current = 0;
@@ -701,7 +688,6 @@ export function useBingoSocket() {
 
       if (current.readyState === WebSocket.OPEN) {
         const now = Date.now();
-        // Coalesce simultaneous visibilitychange + focus + pageshow events on mobile unlock
         if (!forceFreshIfStale && now - lastRecoverAtRef.current < 2500) {
           return;
         }
@@ -710,7 +696,6 @@ export function useBingoSocket() {
         }
         lastRecoverAtRef.current = now;
 
-        // Only wake the DO with room:resync if user was actually asleep/silent; otherwise use free hibernated ping
         const needsFullResync = forceFreshIfStale || sleepDurationMs >= 3000 || silentMs >= 15_000;
         const fastTimeout = needsFullResync ? 1800 : 3500;
         sendPingProbe(current, fastTimeout, needsFullResync);
@@ -1238,6 +1223,7 @@ export function useBingoSocket() {
         players: rt.room.players.map((p) => ({
           ...p,
           markedCount: marked.length,
+          nearBingo: false,
           hasWon: false,
           winRank: undefined,
           speedBonusCount: 0,

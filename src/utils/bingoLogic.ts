@@ -113,7 +113,6 @@ export function getWinningLines(gridSize: GridSize): number[][] {
   if (cached) return cached;
 
   const lines: number[][] = [];
-  // Rows
   for (let r = 0; r < gridSize; r++) {
     const row: number[] = [];
     for (let c = 0; c < gridSize; c++) {
@@ -121,7 +120,6 @@ export function getWinningLines(gridSize: GridSize): number[][] {
     }
     lines.push(row);
   }
-  // Columns
   for (let c = 0; c < gridSize; c++) {
     const col: number[] = [];
     for (let r = 0; r < gridSize; r++) {
@@ -129,7 +127,6 @@ export function getWinningLines(gridSize: GridSize): number[][] {
     }
     lines.push(col);
   }
-  // Main diagonals
   const diag1: number[] = [];
   const diag2: number[] = [];
   for (let i = 0; i < gridSize; i++) {
@@ -165,13 +162,6 @@ export function generateBingoCard(pool: BingoTrack[], gridSize: GridSize): Bingo
   return cells;
 }
 
-/**
- * Generates a fair card for a player joining a game that has already started:
- * 1. Prioritizes tracks not yet drawn so the player immediately plays live upcoming songs.
- * 2. Fills any remaining slots with already-drawn tracks if the remaining pool is smaller than the grid.
- * 3. Pre-marks unavoidable already-passed tracks (excluding the currently playing track)
- *    without ever triggering an unearned instant Bingo on join.
- */
 export function generateLateJoinCard(
   pool: BingoTrack[],
   gridSize: GridSize,
@@ -197,7 +187,6 @@ export function generateLateJoinCard(
   const undrawn = shuffleArray(pool.filter((t) => !drawnSet.has(t.id)));
   const alreadyDrawn = shuffleArray(pool.filter((t) => drawnSet.has(t.id)));
 
-  // Pick upcoming tracks first, then fill with already-played tracks if needed, then shuffle cell placement
   const selectedTracks = shuffleArray(
     [...undrawn.slice(0, neededTracks), ...alreadyDrawn].slice(0, neededTracks)
   );
@@ -213,8 +202,6 @@ export function generateLateJoinCard(
     }
   }
 
-  // Catch-up: auto-mark tracks that finished playing before arrival (never the current track)
-  // while ensuring this never creates an instant win on join.
   const previousDrawnIds = drawnTrackIds.slice(0, -1);
   const previousDrawnSet = new Set(previousDrawnIds);
   const markedIndices = [...initialMarked];
@@ -390,10 +377,8 @@ export function computeNearBingo(
   if (effectiveMode === 'line') {
     return completedLines === 0 && oneAwayLines > 0;
   }
-  // two_lines
   if (completedLines === 1 && oneAwayLines > 0) return true;
   if (completedLines === 0) {
-    // Check if marking a single unmarked cell would complete >= 2 lines simultaneously
     for (let idx = 0; idx < totalCells; idx++) {
       if (markedSet.has(idx)) continue;
       let newlyCompleted = 0;

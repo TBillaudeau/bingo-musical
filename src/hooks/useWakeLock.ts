@@ -12,10 +12,6 @@ interface NavigatorWithWakeLock {
   };
 }
 
-/**
- * Keeps the screen awake (Screen Wake Lock API) while active (e.g. DJ playback or TV Stage).
- * Automatically re-acquires the lock when the tab returns to foreground.
- */
 export function useWakeLock(active: boolean): void {
   const sentinelRef = useRef<WakeLockSentinelLike | null>(null);
 
@@ -51,7 +47,6 @@ export function useWakeLock(active: boolean): void {
           }
         });
       } catch {
-        // Low-power mode or unsupported browser context — fail silently
       }
     };
 
